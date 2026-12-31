@@ -568,7 +568,6 @@
   // a declaration is a proxy reading them from this table (one table, not a getter and setter per property).
   const CSS_NAMES = new Map();
   for (const p of CSS_PROPERTIES) {
-    if (p === 'float') continue;
     CSS_NAMES.set(camel(p), p);
     if (p.startsWith('-webkit-')) CSS_NAMES.set('W' + camel(p).slice(1), p);
     if (p.includes('-')) CSS_NAMES.set(p, p);

@@ -120,3 +120,19 @@ fn an_elements_style_gives_back_what_edge_does() {
     assert_eq!(kept, "margin-left: 1328.23px;|margin-left: 1328.23px;");
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// `float`, a reserved word once, has two names in scripts: its own, as every property's, and `cssFloat` (CSSOM 1 §6.6.1). Read
+/// and written by either (Chromium 152 and Safari's engine, 31 December 2026).
+#[test]
+fn a_style_s_float_is_read_and_written_by_its_own_name() {
+    let mut w = World::new();
+    w.host.computed.insert("5\t", vec![("display", "block"), ("float", "left")]);
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval("const e = document.getElementById('label'), s = e.style, read = getComputedStyle(e)");
+    assert_eq!(w.eval("[read.float, read['float'], read.cssFloat].join()"), "left,left,left");
+    assert_eq!(w.eval("s.float = 'right'; [s.cssText, s.float, s.cssFloat, e.getAttribute('style')].join('|')"), "float: right;|right|right|float: right;");
+    assert_eq!(w.eval("s.cssFloat = 'left'; s.float"), "left");
+    assert_eq!(w.eval("s.float = ''; '[' + s.cssText + ']' + s.float"), "[]");
+    assert_eq!(w.eval("['float' in s, 'cssFloat' in s].join()"), "true,true");
+}
