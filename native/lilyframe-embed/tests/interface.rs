@@ -79,13 +79,13 @@ fn a_c_program_uses_it_and_misuses_it() {
 }
 
 /// Pages of the web, from a server of the program's own on 127.0.0.1. What shows them is built apart (bindings/web.sh): where it
-/// is not, this says so and tries nothing.
+/// is not, this fails and says so.
 #[test]
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn a_c_program_shows_pages_of_the_web() {
     let host = std::env::var_os("LILYFRAME_PAGE_HOST").map_or_else(|| here().join("../../bindings/lib/web"), PathBuf::from);
     if !host.join("froglight").is_file() {
-        return println!("not tried: no page host in {} (bindings/web.sh makes it)", host.display());
+        panic!("not tried: no page host in {} (bindings/web.sh makes it, or name one in $LILYFRAME_PAGE_HOST)", host.display());
     }
     let scratch = Scratch::new("web");
     let program = compiled(&here().join("tests/web.c"), &scratch, &["-lobjc", "-framework", "Metal"]);
