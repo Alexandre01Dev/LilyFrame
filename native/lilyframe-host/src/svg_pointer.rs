@@ -27,8 +27,23 @@ pub(crate) struct Lately {
     order: Option<((u64, u64, usize), std::rc::Rc<[ElementId]>)>,
 }
 
+/// Where the svg a node shows may take the pointer (`View::reaches`).
+pub(crate) struct Reaches {
+    /// Its address and its box's size.
+    address: Box<str>,
+    size: [u32; 2],
+    /// The least and the most, from its box's corner; None for one that moves, with nothing in it that says its own
+    /// `pointer-events`: where it was drawn (`View::svg_drawn`).
+    whole: Option<[f32; 4]>,
+}
+
 /// The svgs that may take the pointer where their own box does not, as the page was at a frame (`View::loose_svgs`).
 pub(crate) type Loose = ((u64, u64, u64), std::rc::Rc<[usize]>);
+
+/// Whether an address is an inline svg's with a part its CSS animates (`svg_motion`, whose attribute the compiler writes in it).
+pub(crate) fn moves(address: &str) -> bool {
+    address.starts_with(INLINE) && address.contains("data-lily-motion")
+}
 
 impl View {
     /// The address of the picture of an inline svg, where `n` is its box.
@@ -56,6 +71,11 @@ impl View {
         let (px, py) = (px as f32 - inside.x, py as f32 - inside.y);
         let within = px >= 0.0 && py >= 0.0 && px < inside.w && py < inside.h;
         if !px.is_finite() || !py.is_finite() || !within && !address[INLINE.len()..].starts_with(OVERFLOWS) {
+            return None;
+        }
+        if let Some([x0, y0, x1, y1]) = self.reaches(n, address, (inside.w, inside.h))
+            && !(px >= x0 - 1.0 && py >= y0 - 1.0 && px <= x1 + 1.0 && py <= y1 + 1.0)
+        {
             return None;
         }
         let mut all = self.svg_lately.borrow_mut();
@@ -91,6 +111,39 @@ impl View {
         found
     }
 
+    /// Where the svg `n` may take the pointer, from its box's corner, whatever of it is asked; None where that is not known. Known
+    /// from one move of the pointer to the next: a page with a few dozen figures drawn past their boxes had every one of them
+    /// read and opened four times at each notch of the wheel, half of the processor's time while froglet.run scrolls.
+    fn reaches(&self, n: usize, address: &str, (w, h): (f32, f32)) -> Option<[f32; 4]> {
+        /// Of a longer one, a copy is not kept.
+        const LONG: usize = 256 * 1024;
+        const KEPT: usize = 512;
+        const NOWHERE: [f32; 4] = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+        let size = [w.to_bits(), h.to_bits()];
+        let mut all = self.svg_reaches.borrow_mut();
+        if !all.get(&n).is_some_and(|known| known.size == size && *known.address == *address) {
+            if address.len() > LONG {
+                return None;
+            }
+            let whole = if moves(address) {
+                // (Its own `pointer-events` is on its root; another may make a target of what is not drawn.)
+                if address.matches("pointer-events").nth(1).is_some() {
+                    return None;
+                }
+                None
+            } else {
+                let text = lilyframe_compiler::site::read_image(address).map(|bytes| lilyframe_compiler::site::decode_text(&bytes)).unwrap_or_default();
+                Some(crate::svg::Parts::open(&text, f64::from(w), f64::from(h)).map_or(NOWHERE, |parts| parts.whole()))
+            };
+            if all.len() >= KEPT {
+                all.clear();
+            }
+            all.insert(n, Reaches { address: address.into(), size, whole });
+        }
+        // (One that moves and was never drawn is nowhere in the window.)
+        all[&n].whole.or_else(|| self.svg_drawn.get(&n).copied().or((self.frames > 0).then_some(NOWHERE)))
+    }
+
     /// The inline svgs that what they draw makes the pointer's target where their own box is not: `pointer-events: none` with
     /// something in them that takes it (a graph's wires over the page), and those whose overflow is visible.
     fn loose_svgs(&self) -> std::rc::Rc<[usize]> {
@@ -100,8 +153,11 @@ impl View {
             let is_loose = |&n: &usize| {
                 let Some(address) = self.inline_svg_at(n) else { return false };
                 let node = &self.page.nodes[n];
-                // (Its own `pointer-events` is in its picture, on its root: another is of something in it.)
-                !node.buried && (address[INLINE.len()..].starts_with(OVERFLOWS) || node.no_pointer && address.matches("pointer-events").nth(1).is_some())
+                // (Its own `pointer-events` is in its picture, on its root: another is of something in it. Where that is none and
+                // there is no other, nothing it draws takes the pointer, past its box either: a film's figures, drawn again at each
+                // picture, were opened each time for a pointer at rest.)
+                let takes = if node.no_pointer { address.matches("pointer-events").nth(1).is_some() } else { address[INLINE.len()..].starts_with(OVERFLOWS) };
+                takes && !node.buried
             };
             *kept = (key, (0..self.page.nodes.len()).filter(is_loose).collect());
         }
@@ -166,5 +222,37 @@ impl View {
         };
         // (An order that is not the drawing's names nothing.)
         order.get(part).copied().filter(|_| order.len() == count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::draw::{DrawList, Rect};
+    use crate::test_host::FakeHost;
+    use crate::view::ViewOptions;
+
+    /// A page of drawings that may reach past their boxes: the pointer opens none that is not under it, however often it is asked
+    /// (four times at each notch of a wheel), and finds the one that is, out of its svg's box.
+    #[test]
+    fn only_the_drawing_under_the_pointer_is_opened() {
+        let svgs: String = (0..12)
+            .map(|i| format!("<svg id=s{i} style='left:{}px' width=10 height=10 viewBox='0 0 10 10'><path d='M0 0H{}V20H0z'/></svg>", i * 40, 20 + i % 3))
+            .collect();
+        let page = format!("<!doctype html><html><head><style>body {{ margin: 0 }} svg {{ position: absolute; top: 0; overflow: visible }}</style></head><body>{svgs}</body></html>");
+        let dir = std::env::temp_dir().join(format!("lf-svg-opened-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 600.0, 300.0, Some(ViewOptions::default())).unwrap();
+        let mut list = DrawList::new();
+        opened.view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 600.0, 300.0), 1.0).expect("a frame");
+        std::fs::remove_dir_all(&dir).ok();
+        let view = &opened.view;
+        let svg = |n: Option<usize>| n.and_then(|n| view.page.nodes[n].name.clone());
+        for x in [30.0, 31.0, 550.0, 30.0] {
+            assert!(svg(view.node_at(x, 100.0)).is_none_or(|name| !name.starts_with('s')));
+        }
+        assert_eq!((view.svg_reaches.borrow().len(), view.svg_lately.borrow().len()), (12, 0), "known where they are, none asked");
+        assert_eq!(svg(view.node_at(135.0, 15.0)).as_deref(), Some("s3"), "past its box");
+        assert_eq!(view.svg_lately.borrow().len(), 1);
     }
 }
