@@ -50,6 +50,7 @@ fn link_engine() {
     let dir = std::env::var("FROG_ENGINE_STATIC")
         .expect("the feature static-engine needs FROG_ENGINE_STATIC, the folder of libfrogengine.a (FrogEngine-CPP with FROG_UI_ONLY, target frogengine-static)");
     println!("cargo:rerun-if-changed={dir}/libfrogengine.a");
+    asks_what_it_has(&std::path::Path::new(&dir).join("libfrogengine.a"));
     println!("cargo:rustc-link-search=native={dir}");
     println!("cargo:rustc-link-lib=static=frogengine");
     for library in ["c++", "z"] {
@@ -61,4 +62,22 @@ fn link_engine() {
     println!("cargo:rustc-link-arg-bins=-Wl,-weak_framework,MetalFX");
     // An executable exports the C functions linked into it, all of them kept then, unless told not to.
     println!("cargo:rustc-link-arg-bins=-Wl,-no_exported_symbols");
+}
+
+/// Refuses an archive that lacks a function FrogLight asks for (`src/engine_linked.rs`), by its name and with what to do: the
+/// linker said it of the first one alone, among a page of its own words.
+fn asks_what_it_has(archive: &std::path::Path) {
+    println!("cargo:rerun-if-changed=src/engine_linked.rs");
+    let engine = std::fs::read(archive).unwrap_or_else(|e| panic!("{}: {e}", archive.display()));
+    let list = std::fs::read_to_string("src/engine_linked.rs").unwrap();
+    let names = list.split_once("\nlinked! {").and_then(|(_, rest)| rest.split_once("\n}")).expect("the list of engine_linked.rs").0;
+    // (Each name as the archive's table of symbols has it: `_name`, alone between two zeros. All of them, once.)
+    let has: std::collections::HashSet<&[u8]> = engine.split(|&b| b == 0).filter(|name| name.first() == Some(&b'_')).collect();
+    let lacks: Vec<&str> = names.split_whitespace().filter(|name| !has.contains([b"_", name.as_bytes()].concat().as_slice())).collect();
+    assert!(
+        lacks.is_empty(),
+        "{} is too old for this FrogLight, or its list of exports is: it lacks {}. FrogEngine-CPP 3ae1d7e or later has them (cmake/FrogLight.def, cmake/FrogLight.macos.txt).",
+        archive.display(),
+        lacks.join(", ")
+    );
 }

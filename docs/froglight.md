@@ -646,6 +646,10 @@ The last one is `froglight-app`: no inspector, and FrogEngine linked in with onl
 functions FrogLight calls. `libfrogengine.a` is FrogEngine-CPP's target `frogengine-static`,
 configured with `-DFROG_UI_ONLY=ON`.
 
+The engine must be FrogEngine-CPP 3ae1d7e or later: with it the process of each page shown in a window draws with Metal. With an
+older one linked in, the build stops and names what is missing; with an older one beside FrogLight, those pages are drawn with
+OpenGL, and FrogLight says so when it starts.
+
 Keep Lite and full runtimes in separately versioned directories. A full application
 uses the original LFA1 archive. A Lite file contains a zlib-compressed LFB picture,
 its size, initial window dimensions, checksum and the FLSTAT01 format tag.

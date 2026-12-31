@@ -4151,6 +4151,13 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         None
     };
+    // The pages shown in the window are drawn in their own processes, with this engine: with Metal, or else more slowly.
+    #[cfg(target_os = "macos")]
+    if (sites.is_some() || electron_start.is_some()) && !view_surface::Metal::has(e) {
+        eprintln!(
+            "froglight: this engine draws the pages shown in the window with OpenGL, not Metal: it lacks engine_init_headless_metal or what goes with it (FrogEngine 3ae1d7e has them)"
+        );
+    }
     // An Electron window's WebContentsViews' pages (lilyframe-host's view_pages.rs): each a page of its own drawn over
     // the window's at its view's bounds, as the main process lays them out, with its own link to it; its world made as
     // the window's page's (granted the same), its iframes' worlds sharing its ports.
