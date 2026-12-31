@@ -302,7 +302,7 @@ fun giveBack(f: Frog, q: Float) {
     const s: Float = held((q - 0.4) / 0.8, 0.0, 1.0);
     dotX.put(mix(pageX(f.pointX(f.mouthX, f.mouthY)), homeX, s));
     dotY.put(mix(pageY(f.pointY(f.mouthX, f.mouthY)), homeY, s) - 4.0 * size * 0.5 * s * (1.0 - s));
-    if (s >= 1.0) { gives = -1.0; holds = false; idle = time; letters[1].up.d = -5.0; dotY.d = 500.0; sfx("pop"); if (!isUnder()) { say("sorry"); } }
+    if (s >= 1.0) { gives = -1.0; holds = false; idle = time; letters[1].up.d = -5.0; dotY.d = 500.0; sfx("pop"); if (!isUnder()) { say(""); } }
 }
 
 export fun flatLive(dt: Float) {

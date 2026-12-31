@@ -20,7 +20,7 @@ export fun nowAsked(so: Bool) { setAsked(so); }
 
 fun none(): Made { return Made(total: 0, again: 0, ms: 0); }
 export fun fresh(id: Int, name: String, url: String, tone: String): Page { return Page(id: id, name: name, url: url, title: name, tone: tone, busy: url != "", back: false, ahead: false, failed: "", first: none(), last: none(), loads: 0, of: ""); }
-/// Our page on GitHub, once it is public: https://github.com/…  Empty: neither its window nor its star is there, and the Rust site keeps its place.
+/// Our page on GitHub, once it is public: https://github.com/…  Empty: neither its window nor its star is there, and MDN takes its place.
 const GITHUB = "https://github.com/Alexandre01Dev/LilyFrame";
 export fun onGithub(): Bool { return GITHUB != ""; }
 /// Those one begins with; few: a narrow window has room for three.
@@ -32,7 +32,7 @@ export fun begin(few: Bool) {
         hn,
         fresh(2, "Wikipedia", tr(fr: "https://fr.wikipedia.org/wiki/Grenouille", en: "https://en.wikipedia.org/wiki/Frog"), "#173D2B"),
         fresh(3, "Lobsters", "https://lobste.rs/", "#AC130D"),
-        if (onGithub()) fresh(4, "GitHub", GITHUB, "#24292F") else fresh(4, "Rust", tr(fr: "https://rust-lang.org/fr/", en: "https://rust-lang.org/"), "#B04A2F"),
+        if (onGithub()) fresh(4, "GitHub", GITHUB, "#24292F") else fresh(4, "MDN", "https://developer.mozilla.org/", "#1B1B1B"),
         ours, frogs
     ]);
     setLit(1);

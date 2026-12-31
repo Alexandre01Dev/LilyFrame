@@ -54,10 +54,9 @@ export fun say(what: String) {
 }
 export fun sentence(): String {
     const k = line();
-    if (k == "touch") { return tr(fr: "Elles n’aiment pas qu’on les touche. Essayez.", en: "They don’t like being touched. Try it."); }
+    if (k == "touch") { return tr(fr: "Attrapez le point.", en: "Catch the dot."); }
     if (k == "gust") { return tr(fr: "Cliquez : ça fait du vent.", en: "Now click. That makes wind."); }
-    if (k == "ate") { return tr(fr: "Elle a mangé le point du i.", en: "She ate the dot on the i."); }
-    if (k == "sorry") { return tr(fr: "Elle s’excuse.", en: "She’s very sorry."); }
+    if (k == "ate") { return tr(fr: "Elle a mangé le point.", en: "She ate the dot."); }
     if (k == "touch-all") { return tr(fr: "Touchez à tout.", en: "Touch everything."); }
     if (k == "again") { return tr(fr: "Et les autres ?", en: "Now the others."); }
     if (k == "springs") { return tr(fr: "Ça détend, non ?", en: "Oddly calming, isn’t it?"); }
@@ -84,7 +83,6 @@ export fun sentence(): String {
     if (k == "bloom") { return tr(fr: "Faites tourner la fleur.", en: "Now give it a spin."); }
     if (k == "name") { return tr(fr: "Écrivez, puis poussez les feuilles.", en: "Type it, then push the leaves around."); }
     if (k == "under") { return tr(fr: "C’est la page. Changez une ligne.", en: "This is the page. Change a line."); }
-    if (k == "hey") { return tr(fr: "Elle n’a pas apprécié.", en: "She did not like that."); }
     if (k == "bench") { return tr(fr: "Pariez sur un têtard.", en: "Bet on a tadpole."); }
     if (k == "swarm") { return tr(fr: "Poussez le curseur jusqu’au bout.", en: "Push it all the way."); }
     if (k == "heavy") { return tr(fr: "Voilà où ça ralentit.", en: "That’s where it slows down."); }
