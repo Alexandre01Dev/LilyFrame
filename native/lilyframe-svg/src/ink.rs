@@ -132,6 +132,50 @@ impl Context<'_> {
         all
     }
 
+    /// What each element at `paths` (their places from `e` down, `e` the root or a group) paints, added to `out`; false when
+    /// it cannot be told by itself: a group around one is faded, cut or mixed as a whole, or placed by what it holds.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn inks_at(&self, e: &Element, inherited: &Paint, transform: &M, viewport: V2, level: usize, paths: &[&[usize]], out: &mut Vec<Area>) -> bool {
+        let p = properties(e, self.rules);
+        if get(&p, "display").map(str::trim) == Some("none") {
+            return true;
+        }
+        let apart = |name: &str, plain: &str| get(&p, name).is_some_and(|value| value.trim() != plain);
+        if apart("opacity", "1") || apart("clip-path", "none") || apart("filter", "none") || apart("mask", "none") {
+            return false;
+        }
+        let paint = inherited.with(&p);
+        let held = std::cell::Cell::new(false);
+        let own = self.own_transform(e, &p, paint.font_size, viewport, || {
+            held.set(true);
+            self.object_bbox(e, viewport, 0)
+        });
+        if held.get() {
+            return false;
+        }
+        let local = own.map_or(*transform, |own| own.then(transform));
+        let mut at = 0;
+        while at < paths.len() {
+            // (Those of one child follow one another.)
+            let Some(&i) = paths[at].get(level) else { return false };
+            let end = at + paths[at..].iter().take_while(|path| path.get(level) == Some(&i)).count();
+            let Some(child) = e.children.get(i) else { return false };
+            if paths[at].len() == level + 1 {
+                if let Some(b) = self.ink_of(child, &paint, &local, viewport, None, 0) {
+                    // (A text's letters may reach out of its cells: a line of it more on each side.)
+                    let mut inside = vec![child];
+                    child.descendants(&mut inside);
+                    let more = if inside.iter().any(|e| matches!(e.name.as_str(), "text" | "use" | "foreignObject")) { (b[3] - b[1]).abs() } else { 0.0 };
+                    out.push([b[0] - more, b[1] - more, b[2] + more, b[3] + more]);
+                }
+            } else if !self.inks_at(child, &paint, &local, viewport, level + 1, &paths[at..end], out) {
+                return false;
+            }
+            at = end;
+        }
+        true
+    }
+
     /// The box of the clip path `value` names, on `e` drawn in `local`; None when it names none (nothing is known of it).
     fn clip_box(&self, value: &str, e: &Element, local: &M, viewport: V2, depth: u32) -> Option<Area> {
         let (id, _) = url_reference(value)?;
