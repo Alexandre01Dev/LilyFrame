@@ -7905,7 +7905,7 @@ fn picture_key(list: &DrawList, width: i32, height: i32, scale: f32) -> u64 {
             eat(&op.rgba.to_le_bytes());
         }
     }
-    eat(&[list.round_shapes as u8, list.cut_shapes as u8, list.round_clips as u8]);
+    eat(&[list.round_shapes as u8, list.cut_shapes as u8, list.fine_shapes as u8, list.round_clips as u8]);
     eat(&width.to_le_bytes());
     eat(&height.to_le_bytes());
     eat(&scale.to_bits().to_le_bytes());

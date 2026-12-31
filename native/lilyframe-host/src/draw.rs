@@ -98,6 +98,10 @@ pub struct Shape {
     pub part: Rect,
 }
 
+/// Beside a shape's sides (`Item::thickness`): the pixels its edges cover in part are drawn, past its box too. (A box's own
+/// edges are on whole pixels, as browsers have them.)
+pub const BETWEEN_PIXELS: u32 = 1 << 12;
+
 impl Shape {
     /// A fill with an ellipse left out or a texture (mode 12), not mode 11's rectangle or ring.
     pub fn is_cut(&self) -> bool {
@@ -240,6 +244,9 @@ pub struct DrawList {
     /// Whether the renderer draws cut shapes too (`Shape::is_cut`, the engine's UI shader mode 12): a translucent box's
     /// shadow is then left out of the box's curve with no mask. Kept when the list is cleared, as `round_shapes`.
     pub cut_shapes: bool,
+    /// Whether the renderer draws a shape whose edges fall between two pixels as it is (`oval`), and not to whole ones. Kept
+    /// when the list is cleared, as `round_shapes`.
+    pub fine_shapes: bool,
     /// Whether the renderer cuts a clip's rounded corners off every run drawn through it (`clip_rounds`; the engine's
     /// engine_ui_shader_rounded_clip): `overflow: hidden` on a box with rounded corners then needs no mask layer, whatever
     /// it holds, and a rounded clip inside another costs nothing when one of the two holds the other. What a matrix only
@@ -400,6 +407,7 @@ impl DrawList {
             shapes: Vec::new(),
             round_shapes: false,
             cut_shapes: false,
+            fine_shapes: false,
             round_clips: false,
             pixel_scale: 1.0,
             owner_marks: Vec::new(),
@@ -1081,8 +1089,8 @@ impl DrawList {
     /// An empty list for a page to be added by `append_zoomed`: drawn by the same renderer, out of the same budgets.
     pub fn for_zoomed(&self) -> DrawList {
         let mut page = DrawList::new();
-        (page.round_shapes, page.cut_shapes, page.round_clips, page.track_owners) =
-            (self.round_shapes, self.cut_shapes, self.round_clips, self.track_owners);
+        (page.round_shapes, page.cut_shapes, page.fine_shapes, page.round_clips, page.track_owners) =
+            (self.round_shapes, self.cut_shapes, self.fine_shapes, self.round_clips, self.track_owners);
         (page.dash_budget, page.corner_budget, page.mask_budget) = (self.dash_budget, self.corner_budget, self.mask_budget);
         (page.small_mask_budget, page.blur_budget, page.stand_ins) = (self.small_mask_budget, self.blur_budget, self.stand_ins);
         page
@@ -1225,9 +1233,18 @@ impl DrawList {
         let index = self.shapes.len() as u32 + 1;
         if let Some(item) = self.push(ItemKind::Shape, rect, rgba) {
             item.texture = index;
-            item.thickness = (sides & 0xFFF) as f32;
+            item.thickness = (sides & (0xFFF | BETWEEN_PIXELS)) as f32;
             self.shapes.push(shape);
         }
+    }
+
+    /// The ellipse in `rect`, its edges where they fall, between two pixels too (a clip-path's, which grows by less than a
+    /// pixel a frame). Whether it was: only where `fine_shapes`.
+    pub fn oval(&mut self, rect: Rect, rgba: u32) -> bool {
+        if self.fine_shapes && self.round_shapes {
+            self.shape(rect, rgba, Shape { rx: [rect.w / 2.0; 4], ry: [rect.h / 2.0; 4], ..Shape::default() }, BETWEEN_PIXELS);
+        }
+        self.fine_shapes && self.round_shapes
     }
 
     /// A fill less an ellipse (`Shape::is_cut`, UI shader mode 12; only where `cut_shapes`): `rect` the fill, `radii` its

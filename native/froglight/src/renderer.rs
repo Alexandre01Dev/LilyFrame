@@ -9,7 +9,7 @@
 //! premultiplied at its alpha (blend mode 4); when none overlaps another its alpha is folded into its items (the same
 //! picture); an empty or invisible one is not drawn. Without render targets every layer folds.
 
-use lilyframe_host::draw::{ClipRound, ColorMatrix, DrawList, FilterOpKind, Item, ItemKind, NodeFilter, Rect, Shape};
+use lilyframe_host::draw::{BETWEEN_PIXELS, ClipRound, ColorMatrix, DrawList, FilterOpKind, Item, ItemKind, NodeFilter, Rect, Shape};
 
 use lilyframe_host::view_link::{Apart, MOST_APART};
 
@@ -2943,8 +2943,11 @@ fn write_shape(v: &mut Vec<f32>, item: &Item, shape: &Shape, scale: f32, band: O
         (x0, y0, x1, y1) = (bx0, by0, bx1, by1);
         (u0, v0, u1, v1) = (bx0 - cx, by0 - cy, bx1 - cx, by1 - cy);
     }
-    // Turned by a matrix: its edges' antialiasing reaches past the quad, which grows by a margin (as write_quad's).
-    if item.matrix != 0 {
+    // Turned by a matrix, or its edges between two pixels: its edges' antialiasing reaches past the quad, which grows by a
+    // margin (as write_quad's).
+    let fine = item.thickness >= BETWEEN_PIXELS as f32;
+    let sides = if fine { item.thickness - BETWEEN_PIXELS as f32 } else { item.thickness };
+    if item.matrix != 0 || fine {
         let m = 1.5 * scale;
         (x0, y0, x1, y1) = (x0 - m, y0 - m, x1 + m, y1 + m);
         (u0, v0, u1, v1) = (u0 - m, v0 - m, u1 + m, v1 + m);
@@ -2973,7 +2976,7 @@ fn write_shape(v: &mut Vec<f32>, item: &Item, shape: &Shape, scale: f32, band: O
     let (w, a) = (s(shape.widths), s(shape.arcs));
     // Its one colour, then a dashed border's corners' lengths (raw floats) where the other corners' colours go.
     v.extend_from_slice(&[
-        x0, y0, x1, y1, u0, v0, u1, v1, lo, hi, a[0], a[1], a[2], a[3], 0.0, 0.0, half_w, half_h, item.thickness, 11.0, w[0], w[1],
+        x0, y0, x1, y1, u0, v0, u1, v1, lo, hi, a[0], a[1], a[2], a[3], 0.0, 0.0, half_w, half_h, sides, 11.0, w[0], w[1],
         w[2], w[3], rx[0], rx[1], rx[2], rx[3], ry[0], ry[1], ry[2], ry[3],
     ]);
 }

@@ -1152,6 +1152,10 @@ impl Host for EngineHost<'_> {
         self.e.optional.engine_ui_shader_modes.is_some_and(|modes| unsafe { modes() } >= 13)
     }
 
+    fn fine_shapes(&self) -> bool {
+        true
+    }
+
     fn round_clips(&self) -> bool {
         // The engine's UI shader cuts a run's rounded clip (engine_ui_shader_rounded_clip): a rounded `overflow: hidden`
         // needs no mask layer. FROG_UI_ROUND_CLIPS=0 keeps the masks (to compare the two).

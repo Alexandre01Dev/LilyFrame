@@ -188,6 +188,10 @@ pub trait Host: Textures {
     fn cut_shapes(&self) -> bool {
         false
     }
+    /// Whether its renderer draws the pixels a shape's edges cover in part (`draw::BETWEEN_PIXELS`).
+    fn fine_shapes(&self) -> bool {
+        false
+    }
     /// Whether the renderer cuts a clip's rounded corners off what it draws through it (`DrawList::clip_rounds`; the
     /// engine's `engine_ui_shader_rounded_clip`): `overflow: hidden` on a box with rounded corners then needs no mask layer
     /// and no target of its own. None by default: masked.
@@ -5490,6 +5494,7 @@ impl View {
         }
         list.round_shapes = host.round_shapes();
         list.cut_shapes = list.round_shapes && host.cut_shapes();
+        list.fine_shapes = list.round_shapes && host.fine_shapes();
         list.round_clips = host.round_clips();
         list.pixel_scale = if pixel_scale.is_finite() && pixel_scale > 0.0 { pixel_scale } else { 1.0 };
         self.pixel_ratio = list.pixel_scale;
@@ -6365,6 +6370,17 @@ impl View {
             let at = on_page(edges);
             if at.w > 0.0 && at.h > 0.0 {
                 list.rect_corners_xy(at, 0xFFFF_FFFF, rx.map(|r| r as f32 * kx), ry.map(|r| r as f32 * ky), scale);
+            }
+            return;
+        }
+        // (A circle and an ellipse as one shape too: one that grows had its image made again for each picture.)
+        if !list.has_matrix()
+            && list.fine_shapes
+            && let Some(around) = shape.oval(width, height)
+        {
+            let at = on_page(around);
+            if at.w > 0.0 && at.h > 0.0 {
+                list.oval(at, 0xFFFF_FFFF);
             }
             return;
         }
