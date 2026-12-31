@@ -30,3 +30,7 @@ style many { flex: none; width: 34px; font: 500 24px 1 Fira, sans-serif; text-al
 style track { position: relative; flex: 1 1 0; height: 44px; cursor: pointer; :focus { outline: 3px solid #FFCF5C; outline-offset: 2px } }
 style rail { position: absolute; left: 0; top: 19px; width: 100%; height: 6px; radius: 3px; background: #24434B }
 style knob { position: absolute; top: 8px; width: 28px; height: 28px; margin: 0 0 0 -14px; radius: 14px; background: #F58FBA; pointer-events: none }
+style leaf { position: absolute; left: 0; top: 0; display: none; color: #07161B; pointer-events: none }
+style glyph { position: absolute; left: 0; right: 0; top: 0; text-align: center; font-family: Fira, sans-serif; font-weight: 500; line-height: 1.16; transform: translate(0, -7%) }
+style ask { position: absolute; left: 0; top: 0; width: min(88vw, 840px); pointer-events: auto }
+style name { display: block; width: 100%; height: clamp(76px, 16vh, 132px); padding: 0; border: 0; border-bottom: 5px solid currentColor; radius: 0; background: none; color: inherit; outline: none; text-align: center; font-family: Fira, sans-serif; font-weight: 500; font-size: clamp(46px, min(9vw, 13vh), 112px); line-height: 1.1; letter-spacing: -0.03em }

@@ -121,6 +121,7 @@ fun Card(over: fun(): Void): Node {
 export fun Unbound(over: fun(): Void): Node {
     return <div class={u.window(there: phaseNow() >= 2)}>
         <div class={u.sheet(set: built())}></div>
+        <div class={u.under} data-under="" aria-hidden="true"></div>
         <div class={u.strip(set: built())} role="tablist">
             <div class={u.tabs}>{for (id in ids()) key(str(id)) <Tab id={id} n={ids().indexOf(id)}/>}</div>
             <button type="button" class={u.plus(set: built())} style={late(1150)} aria-label={tr(fr: "Nouvel onglet", en: "New tab")} onClick={fun(e: Event) { opens(); }}><Drawn name="plus"/></button>

@@ -1,6 +1,7 @@
 // The pages of the web that float in the scene « sites » (source/sites.fletx): each is a real one, in a view of its own. The page says where each stands, on the
 // channel « sites », and this puts it there; what the views learn goes back the same way. The profile is a folder of this run alone, removed at the end, or at the next start after a crash;
 // nothing a site asks for is granted.
+// The page asks (channel « sites », JSON): stand, go, back, ahead, again, whole, shut, away; and star, { do: 'star', url }: opens our page on GitHub, https://github.com/<name>[/<project>] and nothing else, in the visitor's own browser.
 const { app, ipcMain, shell, View, WebContentsView, session } = require('electron')
 const { mkdtempSync, readdirSync, rmSync } = require('node:fs')
 const { tmpdir } = require('node:os')

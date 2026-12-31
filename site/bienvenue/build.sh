@@ -16,7 +16,7 @@ if [ "${2:-web}" = native ]; then
   for f in "$stage"/*.fletx "$stage"/*.flet "$stage"/*.moss; do n=$(basename "$f"); cmp -s "$f" "$out/ui/$n" || cp "$f" "$out/ui/$n"; done
   cp "$stage/fonts.css" "$out/public"/; cp "$stage"/fonts/* "$out/public/fonts"/
   printf 'project visit {\n    include std\n    sources = "ui"\n    site    = "dist"\n    public  = "public"\n    app { title = "Welcome to LilyFrame" }\n}\n' > "$out/project.pad"
-  (cd "$out" && "${FROG:-frog}" build --lib ui/app.fletx --shared); out="$out/dist"
+  (cd "$out" && "${FROG:-frog}" build --lib ui/app.fletx --shared ${DEV:+--dev}); out="$out/dist"
 else
   (cd "$stage" && "${FROG:-frog}" build --target web . -o "$out")
 fi

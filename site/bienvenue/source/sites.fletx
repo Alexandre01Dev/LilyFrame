@@ -70,7 +70,7 @@ fun paneOf(id: Int): Pane? { for (p in panes) { if (p.id == id) { return p; } };
 export fun sitesThere(): Bool { return location.search.contains("sites"); }
 
 fun Word(what: String, n: Int): Node { return <span class={s.word(there: isAsked())} style={{"transition-delay": str(if (isAsked()) n * 55 else n * 16) + "ms"}}>{what}</span>; }
-fun words_(): List<String> { return if (inFrench()) ["Et", "si", "cette", "app", "était", "en", "fait", "un", "navigateur ?"] else ["What", "if", "this", "app", "was", "actually", "a", "browser?"]; }
+fun words_(): List<String> { return if (inFrench()) ["Et", "si", "cette", "app", "était", "en", "fait", "un navigateur ?"] else ["What", "if", "this", "app", "was", "actually", "a browser?"]; }
 /// What is said beside some of them.
 fun aside(id: Int): String {
     if (id == 1) { return tr(fr: "Vous nous voyez dessus ?", en: "See us on there?"); }
@@ -212,6 +212,8 @@ fun closes() { if (phaseNow() == 3) { nowPhase(if (read_) 5 else 4); read_ = tru
 /// In the browser the keys are the browser's.
 export fun sitesKey(e: Event): Bool {
     if (phaseNow() == 0) { if (e.key == "Escape" && front > 0) { lets(); return true; }; return false; }
+    // (the card is read: by the keyboard as by the button, whatever has the focus)
+    if (phaseNow() == 3 && (e.key == "Enter" || e.key == " " || e.key == "Escape")) { e.preventDefault(); closes(); return true; }
     if (phaseNow() == 1 && (e.key == "Enter" || e.key == " " || e.key == "ArrowRight")) { composes(); }
     return true;
 }
@@ -410,10 +412,24 @@ export fun sitesLive(dt: Float) {
             const page = one(p.id);
             if (page.id > 0 && page.url != "") { said = said + (if (said == "") "" else ",") + "{\"id\":" + str(p.id) + ",\"url\":" + quoted(page.url) + ",\"x\":" + left.toFixed(0) + ",\"y\":" + top.toFixed(0) + ",\"w\":" + w.toFixed(0) + ",\"h\":" + h.toFixed(0) + ",\"seen\":" + (if (seen > 0.995) "1" else seen.toFixed(3)) + ",\"round\":" + (if (phaseNow() >= 3) "0" else "12") + (if (turn == "") "" else ",\"turn\":[" + turn + "]") + "}"; }
             if (phaseNow() < 2) { frame(p, left, top, w, h, turn, seen, pass == 1); }
+            if (phaseNow() >= 2 && pass == 1) { leans(left, top, w, h, turn, seen); }
         }
     }
     if (phaseNow() >= 2 && since < 0.1) { style(stage().one("[data-frames]"), "display", "none"); }
     if (said != told) { told = said; tells("stand", 0, ",\"list\":[" + said + "]"); }
+}
+/// The shadow of the page while it leans.
+fun leans(left: Float, top: Float, w: Float, h: Float, turn: String, seen: Float) {
+    const e = stage().one("[data-under]");
+    if (e == null) { return; }
+    style(e, "display", if (turn == "") "none" else "block");
+    if (turn == "") { return; }
+    style(e, "left", px(left));
+    style(e, "top", px(top));
+    style(e, "width", px(w));
+    style(e, "height", px(h));
+    style(e, "transform", "matrix3d(" + turn + ")");
+    style(e, "opacity", seen.toFixed(3));
 }
 fun frame(p: Pane, left: Float, top: Float, w: Float, h: Float, turn: String, seen: Float, first: Bool) {
     const e = stage().one("[data-pane='" + str(p.id) + "']");

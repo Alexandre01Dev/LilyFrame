@@ -1,0 +1,202 @@
+include std.dom;
+include "current.moss" as s;
+import sums.{mix, held, sine, cosine, px, root, size, pi, Spring};
+include std.math as math;
+import stage.{stage, Stage, style, set, chance};
+import words.{say, lineNow};
+import sound.{sfx};
+import tadpole.{Tadpole, Swimmer};
+import frog.{Seated, Frog, Pose};
+
+// The current: five tadpoles in the inks. The hand that stirs the inks stirs the water they swim in, and carries them between the stones to her leaf, where each becomes a
+// frog. Nobody has to play: left alone they turn about where they are, and the inks are what they were.
+
+const COUNT = 5;
+const STONES = 4;
+/// The water, as a sheet of cells: which way it goes in each, in windows a second. The inks' own (fluid.fletx) is on the graphics card, which cannot be asked.
+const WIDE = 48;
+const HIGH = 30;
+/// The stones: where, in parts of the window, and how large.
+const PLACES: List<List<Float>> = [[0.300, 0.760, 0.075], [0.455, 0.235, 0.060], [0.600, 0.800, 0.085], [0.745, 0.560, 0.055]];
+const GOAL_X = 0.862;
+const GOAL_Y = 0.420;
+
+class One {
+    var body: Tadpole
+    var x: Float = 0.0
+    var y: Float = 0.0
+    var u: Float = 0.0
+    var v: Float = 0.0
+    var home: Bool = false
+    var large: Spring
+    init(body: Tadpole) { this.body = body; this.large = Spring(v: 0.0, stiff: 160.0, slow: 14.0); }
+}
+var all: List<One> = [];
+var frog: Frog? = null;
+var time: Float = 0.0;
+var us: List<Float> = [];
+var vs: List<Float> = [];
+var came: Int = 0;
+var since: Float = 0.0;
+var hop: Spring = Spring(v: 0.0, stiff: 240.0, slow: 11.0);
+var helped: Bool = false;
+
+export fun Current(): Node {
+    return <div class={s.all} aria-hidden="true">
+        {for (i in 0..STONES) <i class={s.stone} data-stone=""></i>}
+        <div class={s.seat} data-nest=""><Seated/></div>
+        <svg class={s.swim}>{for (i in 0..COUNT) <Swimmer/>}</svg>
+        <div class={s.count} data-came="">{for (i in 0..COUNT) <i class={s.dot} data-home=""></i>}</div>
+    </div>;
+}
+export fun currentMade(root: Element) {
+    var i = 0;
+    for (e in root.querySelectorAll("[data-swimmer]")) { all.add(One(Tadpole(e, Float(i) * 0.9))); i = i + 1; }
+    const nest = root.querySelector("[data-nest]");
+    if (nest != null) { frog = Frog(nest); frog?.lit(1.0); }
+    for (k in 0..(WIDE * HIGH)) { us.add(0.0); vs.add(0.0); }
+}
+fun scale(): Float { return held(min(stage().w / 1280.0, stage().h / 800.0), 0.5, 1.5); }
+fun begins() {
+    came = 0;
+    since = 0.0;
+    for (i in 0..all.length) { const o = all[i]; o.home = false; o.x = stage().w * (0.10 + 0.075 * chance(Float(i) + time)); o.y = stage().h * (0.38 + 0.085 * Float(i)); o.u = 0.0; o.v = 0.0; o.large.put(0.0); o.large.to = 1.0; }
+}
+export fun currentEnter() { time = 0.0; helped = false; for (k in 0..us.length) { us[k] = 0.0; vs[k] = 0.0; }; begins(); currentSize(); }
+export fun currentSize() {
+    const w = stage().w;
+    const h = stage().h;
+    const m: Float = min(w, h);
+    const stones = stage().many("[data-stone]");
+    for (i in 0..stones.length) {
+        const r: Float = m * PLACES[i][2] * 1.15;
+        style(stones[i], "width", px(r * 2.0));
+        style(stones[i], "height", px(r * 1.86));
+        style(stones[i], "border-radius", ["52% 48% 46% 54%", "46% 54% 52% 48%", "55% 45% 50% 50%", "48% 52% 55% 45%"][i]);
+        style(stones[i], "transform", "translate(" + px(PLACES[i][0] * w - r) + "," + px(PLACES[i][1] * h - r * 0.93) + ")");
+    }
+    const k: Float = scale() * 0.23;
+    const nest = stage().one("[data-nest]");
+    style(nest, "width", px(1040.0 * k));
+    style(nest, "height", px(890.0 * k));
+    style(nest, "transform", "translate(" + px(GOAL_X * w - 400.0 * k) + "," + px(GOAL_Y * h - 800.0 * k) + ")");
+}
+fun at(list: List<Float>, x: Float, y: Float): Float {
+    const a: Float = held(x, 0.0, Float(WIDE) - 1.001);
+    const b: Float = held(y, 0.0, Float(HIGH) - 1.001);
+    const i: Int = Int(a);
+    const j: Int = Int(b);
+    const f: Float = a - Float(i);
+    const g: Float = b - Float(j);
+    const n: Int = j * WIDE + i;
+    return mix(mix(list[n], list[n + 1], f), mix(list[n + WIDE], list[n + WIDE + 1], f), g);
+}
+/// The water goes on for a while, carried by itself; the hand pushes it.
+fun flows(dt: Float) {
+    const g = stage();
+    const hx: Float = g.x / g.w * Float(WIDE);
+    const hy: Float = g.y / g.h * Float(HIGH);
+    const pu: Float = if (g.here) held(g.u / g.w, -4.0, 4.0) else 0.0;
+    const pv: Float = if (g.here) held(g.v / g.h, -4.0, 4.0) else 0.0;
+    const push: Bool = pu * pu + pv * pv > 0.0004;
+    const nu: List<Float> = [];
+    const nv: List<Float> = [];
+    const keep: Float = 1.0 - held(dt * 0.85, 0.0, 1.0);
+    for (j in 0..HIGH) { for (i in 0..WIDE) {
+        const n: Int = j * WIDE + i;
+        const x: Float = Float(i) - us[n] * Float(WIDE) * dt;
+        const y: Float = Float(j) - vs[n] * Float(HIGH) * dt;
+        var u: Float = at(us, x, y) * keep;
+        var v: Float = at(vs, x, y) * keep;
+        if (push) {
+            const dx: Float = Float(i) - hx;
+            const dy: Float = Float(j) - hy;
+            const d: Float = dx * dx + dy * dy;
+            if (d < 40.0) { const k: Float = held(dt * 13.0, 0.0, 1.0) * (1.0 - d / 40.0); u = mix(u, pu * 0.55, k); v = mix(v, pv * 0.55, k); }
+        }
+        nu.add(u);
+        nv.add(v);
+    } }
+    us = nu;
+    vs = nv;
+}
+export fun currentLive(dt: Float) {
+    if (all.length < COUNT) { return; }
+    time = time + dt;
+    since = since + dt;
+    const w = stage().w;
+    const h = stage().h;
+    const k: Float = scale();
+    const m: Float = min(w, h);
+    flows(dt);
+    const goalX: Float = GOAL_X * w;
+    const goalY: Float = GOAL_Y * h;
+    var nearX: Float = 0.0;
+    var nearY: Float = h * 0.6;
+    var near: Float = 99999.0;
+    for (i in 0..all.length) {
+        const o = all[i];
+        o.large.step(dt);
+        if (!o.home) {
+            const fu: Float = at(us, o.x / w * Float(WIDE), o.y / h * Float(HIGH)) * w;
+            const fv: Float = at(vs, o.x / w * Float(WIDE), o.y / h * Float(HIGH)) * h;
+            // it swims a little by itself, about where it is; the current is stronger
+            const wander: Float = time * 0.6 + Float(i) * 1.9;
+            const wu: Float = 26.0 * k * cosine(wander) + fu;
+            const wv: Float = 16.0 * k * sine(wander * 1.7) + fv;
+            const grip: Float = held(dt * 5.0, 0.0, 1.0);
+            o.u = o.u + (wu - o.u) * grip;
+            o.v = o.v + (wv - o.v) * grip;
+            const gx: Float = goalX - o.x;
+            const gy: Float = goalY - o.y;
+            const far: Float = root(gx * gx + gy * gy) + 0.001;
+            if (far < near) { near = far; nearX = o.x; nearY = o.y; }
+            // near the leaf they know the way
+            if (far < 190.0 * k) { o.u = o.u + gx / far * 620.0 * k * dt; o.v = o.v + gy / far * 620.0 * k * dt; }
+            for (j in 0..all.length) { if (j != i && !all[j].home) { const dx: Float = o.x - all[j].x; const dy: Float = o.y - all[j].y; const d: Float = root(dx * dx + dy * dy) + 0.001; if (d < 44.0 * k) { o.u = o.u + dx / d * 260.0 * k * dt; o.v = o.v + dy / d * 260.0 * k * dt; } } }
+            o.x = o.x + o.u * dt;
+            o.y = o.y + o.v * dt;
+            // round the stones, and never out of the window
+            for (p in PLACES) {
+                const r: Float = m * p[2] * 1.15 + 15.0 * k;
+                const dx: Float = o.x - p[0] * w;
+                const dy: Float = o.y - p[1] * h;
+                const d: Float = root(dx * dx + dy * dy) + 0.001;
+                if (d < r) { o.x = p[0] * w + dx / d * r; o.y = p[1] * h + dy / d * r; const into: Float = (o.u * dx + o.v * dy) / d; if (into < 0.0) { o.u = o.u - dx / d * into * 1.4; o.v = o.v - dy / d * into * 1.4; } }
+            }
+            if (o.x < 34.0 * k || o.x > w - 34.0 * k) { o.u = -o.u * 0.5; o.x = held(o.x, 34.0 * k, w - 34.0 * k); }
+            if (o.y < 84.0 || o.y > h - 110.0) { o.v = -o.v * 0.5; o.y = held(o.y, 84.0, h - 110.0); }
+            if (far < 40.0 * k) { o.home = true; o.large.to = 0.0; came = came + 1; hop.d = 6.0; if (came == COUNT) { since = 0.0; sfx("done"); say("home"); } else { sfx(if (came == 1) "croak" else "pop"); if (came == 1) { say("onehome"); } } }
+        }
+        const b = o.body;
+        const fast: Float = root(o.u * o.u + o.v * o.v);
+        b.x = o.x;
+        b.y = o.y;
+        if (fast > 6.0) { b.turns(math.atan2(o.v, o.u), held(dt * 9.0, 0.0, 1.0)); }
+        b.beat = 0.45 + held(fast / (260.0 * k), 0.0, 1.5);
+        b.large = 1.55 * k * max(0.0, o.large.v);
+        b.draw(dt);
+    }
+    // all are home: they go again, for whoever wants to
+    if (came == COUNT && since > 4.6) { begins(); say("fluid"); }
+    const f = frog;
+    if (f != null) {
+        const q: Pose = f.to;
+        hop.step(dt);
+        const ks: Float = k * 0.23;
+        const a: Float = math.atan2((if (came == COUNT) stage().y else nearY) - (goalY - 640.0 * ks), (if (came == COUNT) stage().x else nearX) - goalX);
+        q.px = 15.0 * cosine(a);
+        q.py = 15.0 * sine(a);
+        q.tilt = held(-9.0 + 12.0 * sine(a), -26.0, 6.0) + 2.0 * sine(time * 0.8);
+        q.mouth = if (hop.v > 0.14) 1.0 else 0.0;
+        q.breath = sine(time * 1.9);
+        q.iris = if (near < 260.0 * k) 1.12 else 1.0;
+        f.step(dt);
+        style(stage().one("[data-nest] [data-frog]"), "transform", "translate(0px," + px(-40.0 * k * max(0.0, hop.v)) + ")");
+    }
+    const homes = stage().many("[data-home]");
+    for (i in 0..homes.length) { style(homes[i], "background", if (i < came) "#FFCF5C" else "#07161B3D"); }
+    const c = stage().one("[data-came]");
+    style(c, "transform", "translate(" + px(goalX - 55.0) + "," + px(goalY + 26.0 * k) + ")");
+    style(c, "opacity", if (came > 0) "1" else "0");
+}

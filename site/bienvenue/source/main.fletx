@@ -9,6 +9,7 @@ import bar.{Bar};
 import sites.{Sites, sitesThere};
 import bench.{Bench};
 import world.{World};
+import current.{Current};
 import visit.{awaken, onward, go, skips, plays};
 
 // Welcome to LilyFrame: a frog, a word, and one style after the other over the whole window. visit.fletx leads from one to the next; each has its own file.
@@ -35,7 +36,7 @@ export fun App(): Node {
         <div class={s.scene} data-scene="0"><div class={s.seat} data-seat="" style={{"opacity": "0"}}><Seated/></div><Lash/></div>
         <Flat/>
         <div class={s.scene} data-scene="2"></div>
-        <div class={s.scene} data-scene="3"><p class={s.big}>{"LilyFrame"}</p></div>
+        <div class={s.scene} data-scene="3"><p class={s.big}>{"LilyFrame"}</p><Current/></div>
         <div class={s.scene} data-scene="4"><Board/></div>
         <div class={s.scene} data-scene="5"><Gestures/></div>
         <div class={s.scene} data-scene="6"><Film over={skips}/></div>

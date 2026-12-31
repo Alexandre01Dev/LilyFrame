@@ -29,7 +29,26 @@ export class Stage {
     var dotX: Float = 0.0
     var dotY: Float = 0.0
     init() { }
-    fun one(q: String): Element? { return this.root?.querySelector(q); }
+    /// What was found stays known: the page is walked once for each name, not at every picture. (Not for the tabs and the windows of the live sites: they come and go.)
+    var known: Map<String, Element> = {}
+    var sets: Map<String, List<Element>> = {}
+    fun one(q: String): Element? {
+        const was = this.known.get(q);
+        if (was != null) { return was; }
+        const e = this.root?.querySelector(q);
+        if (e != null && !q.startsWith("[data-tab") && !q.startsWith("[data-pane")) { this.known.set(q, e); }
+        return e;
+    }
+    /// All those of a name, for the scenes where none is added later.
+    fun many(q: String): List<Element> {
+        const was = this.sets.get(q);
+        if (was != null) { return was; }
+        const found: List<Element> = [];
+        const r = this.root;
+        if (r != null) { for (e in r.querySelectorAll(q)) { found.add(e); } }
+        if (found.length > 0) { this.sets.set(q, found); }
+        return found;
+    }
 }
 var only: Stage = Stage();
 export fun stage(): Stage { return only; }

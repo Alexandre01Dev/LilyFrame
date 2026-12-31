@@ -15,7 +15,9 @@ import listing.{code, asked};
 
 const NAMES: List<String> = ["C", "Rust", "Froglet"];
 /// Which works one can choose, and how much of each (see race/pace.h) makes a run of a third of a second or so.
-const SHOWN: List<Int> = [0, 1, 2, 3];
+/// (0 sorting, 1 planets, 2 trees, 3 words, 4 fractal: any three to five of them, in the order one wants. The planets and the trees are written, compiled and checked too, in race/:
+/// there Froglet took 1.4 times as long as C, on an M1 Pro, 31 December 2026.)
+const SHOWN: List<Int> = [3, 0, 4];
 const MUCH: List<Int> = [60, 6000000, 200, 5000000, 1500];
 /// The race one sees is so many times longer than a run that is measured.
 const LONG = 5;
@@ -23,7 +25,7 @@ const RUNS = 5;
 
 // phase: 0 waits, 1 the three together, 2 one at a time, 3 the figures are there. bet: who the visitor thinks will win. took: the median, in ms (-1: none). low, high: the
 // smallest and the largest. sum: what the three found. wrong: why there is no figure. opened: the sources are there; read: which one, in a narrow window.
-store { work: Int = 0; phase: Int = 0; bet: Int = -1; took: List<Float> = [-1.0, -1.0, -1.0]; low: List<Float> = [0.0, 0.0, 0.0]; high: List<Float> = [0.0, 0.0, 0.0]; sum: String = ""; wrong: String = ""; opened: Bool = false; read: Int = 2; first: Int = -1 }
+store { work: Int = 3; phase: Int = 0; bet: Int = -1; took: List<Float> = [-1.0, -1.0, -1.0]; low: List<Float> = [0.0, 0.0, 0.0]; high: List<Float> = [0.0, 0.0, 0.0]; sum: String = ""; wrong: String = ""; opened: Bool = false; read: Int = 2; first: Int = -1; narrow: Bool = false }
 
 export fun works(): List<String> { return [tr(fr: "Trier", en: "Sorting"), tr(fr: "Planètes", en: "Planets"), tr(fr: "Arbres", en: "Trees"), tr(fr: "Mots", en: "Words"), tr(fr: "Fractale", en: "Fractal")]; }
 fun about(): String {
@@ -64,7 +66,7 @@ fun Row(i: Int): Node {
         <div class={s.middle}><div class={s.track} data-track=""><i class={s.wake} data-wake=""></i>
             <div class={s.pad}><Seated/></div>
             <svg class={s.swim} aria-hidden="true"><Swimmer/></svg></div>
-            <div class={s.scale} aria-hidden="true"><i class={s.bar} data-bar=""></i>{for (k in 0..RUNS) <Dot/>}</div></div>
+            <div class={s.scale} aria-hidden="true"><i class={s.bar} data-bar=""></i>{for (k in 0..RUNS) <Dot/>}{if (i == 2) <span class={s.none}>{"0"}</span>}{if (i == 2) <span class={s.end} data-end=""></span>}</div></div>
         <div class={s.result(there: took()[i] > 0.0)} role="status"><b class={s.figure}>{if (took()[i] > 0.0) shown(took()[i]) else ""}</b><span class={s.spread}>{if (took()[i] > 0.0) low()[i].toFixed(0) + "–" + high()[i].toFixed(0) else ""}</span></div>
     </div>;
 }
@@ -116,7 +118,7 @@ fun pieces(l: String): List<Piece> {
 }
 fun lines(t: String): List<String> { const all: List<String> = []; var from = 0; for (i in 0..t.length) { if (t.substring(i, 1) == "\n") { all.add(t.substring(from, i - from)); from = i + 1; } }; return all; }
 fun Source(l: Int): Node {
-    return <article class={s.source(here: read() == l)}>
+    return <article class={s.source} style={{"display": if (read() == l || !narrow()) "flex" else "none"}}>
         <h3 class={s.lang}>{NAMES[l]}</h3>
         <code class={s.asked}>{"$ " + asked(l)}</code>
         <pre class={s.text} tabindex="0">{for (line in lines(code(work(), l))) <span class={s.row}>{for (p in pieces(line)) <span class={s.piece(quiet: p.k == 1, strong: p.k == 2)}>{p.t}</span>}</span>}</pre>
@@ -127,10 +129,10 @@ fun columns(): List<Int> { const all: List<Int> = []; if (opened()) { for (l in 
 fun Sources(): Node {
     return <div class={s.sources(open: opened())} data-panel="" role="dialog" aria-label={tr(fr: "Le code", en: "The code")} aria-hidden={if (opened()) "false" else "true"}>
         <div class={s.top}>
-            <p class={s.how}>{tr(fr: "Compilés avant d’arriver ici, rangés dans la même application, lancés par votre machine. Froglet est compilé comme un programme, avec frog build ; -ffp-contract=off, pour que les trois arrondissent pareil.", en: "Compiled before they got here, kept in one app, run by your machine. Froglet is compiled as a program, the way frog build does it; -ffp-contract=off, so that all three round alike.")}</p>
+            <p class={s.how}>{tr(fr: "Compilés avant d’arriver ici, rangés dans la même application, lancés par votre machine. Ici Froglet est compilé comme un programme, avec frog build ; la page elle-même est en Froglet aussi, compilée en bibliothèque. -ffp-contract=off est là pour que les trois arrondissent pareil. Ce sont trois travaux, pas un verdict : d’autres donneraient d’autres écarts.", en: "Compiled before they got here, kept in one app, run by your machine. Here Froglet is compiled as a program, the way frog build does it; the page itself is Froglet too, compiled as a library. -ffp-contract=off is there so that all three round alike. These are three jobs, not a verdict: other jobs would give other gaps.")}</p>
             <button type="button" class={s.shut} aria-label={tr(fr: "Fermer", en: "Close")} onClick={fun(e: Event) { sfx("press"); setOpened(false); }}><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6L18 18M18 6L6 18"/></svg></button>
         </div>
-        <div class={s.tabs} role="group">{for (l in 0..3) <button type="button" class={s.tab(here: read() == l)} aria-pressed={read() == l} onClick={fun(e: Event) { setRead(l); }}>{NAMES[l]}</button>}</div>
+        <div class={s.tabs(narrow: narrow())} role="group">{for (l in 0..3) <button type="button" class={s.tab(here: read() == l)} aria-pressed={read() == l} onClick={fun(e: Event) { setRead(l); }}>{NAMES[l]}</button>}</div>
         <div class={s.three}>{for (l in columns()) <Source l={l}/>}</div>
     </div>;
 }
@@ -226,6 +228,9 @@ fun marks() {
     if (b == null) { return; }
     var most: Float = 1.0;
     for (r in runs) { for (v in r) { if (v > most) { most = v; } } }
+    // (one scale for the three, from nothing to the longest run: it is said at its two ends)
+    const end = b.querySelector("[data-end]");
+    if (end != null) { end.textContent = if (most > 1.0) shown(most) else ""; }
     for (i in 0..3) {
         const lane = b.querySelector("[data-lane='" + str(i) + "']");
         if (lane == null) { continue; }
@@ -252,6 +257,7 @@ export fun benchKey(e: Event): Bool { if (opened()) { if (e.key == "Escape") { s
 export fun benchLive(dt: Float) {
     const b = box;
     if (b == null || lanes.length < 3) { return; }
+    if (narrow() != (stage().w < 860.0)) { setNarrow(stage().w < 860.0); }
     time = time + dt;
     since = since + dt;
     closed = if (opened()) 0.0 else closed + dt;
@@ -260,8 +266,8 @@ export fun benchLive(dt: Float) {
     if (phase() == 1) { together(); } else if (phase() == 2) { alone(dt); }
     for (i in 0..3) {
         const l = lanes[i];
-        const lane = b.querySelector("[data-lane='" + str(i) + "']");
-        const track = lane?.querySelector("[data-track]");
+        const lane = stage().one("[data-lane='" + str(i) + "']");
+        const track = stage().one("[data-lane='" + str(i) + "'] [data-track]");
         if (lane == null || track == null) { continue; }
         const w = Float(track.clientWidth);
         const h = Float(track.clientHeight);
@@ -281,7 +287,7 @@ export fun benchLive(dt: Float) {
         t.beat = 0.35 + held(swims * 3.0, 0.0, 1.6);
         t.large = k * (1.0 - held(l.up.v, 0.0, 1.0));
         t.draw(dt);
-        style(lane.querySelector("[data-wake]"), "width", px(if (l.at.v > 0.01) t.x + 6.0 * k else 0.0));
+        style(stage().one("[data-lane='" + str(i) + "'] [data-wake]"), "width", px(if (l.at.v > 0.01) t.x + 6.0 * k else 0.0));
         const pose: Pose = l.frog.to;
         l.frog.put("leaf", "opacity", "1");
         pose.tilt = -10.0 + 3.0 * sine(time * 0.9 + Float(i));
@@ -290,7 +296,7 @@ export fun benchLive(dt: Float) {
         const her: Float = held(l.up.v, 0.0, 1.3);
         if (her > 0.004 || hers[i] > 0.004) {
             l.frog.step(dt);
-            const drawn = lane.querySelector("[data-frog]");
+            const drawn = stage().one("[data-lane='" + str(i) + "'] [data-frog]");
             style(drawn, "opacity", if (her > 0.02) "1" else "0");
             style(drawn, "transform", "translate(0px," + px(-26.0 * k * held(l.hop.v, 0.0, 1.0)) + ") scale(" + (0.4 + 0.6 * her).toFixed(3) + ")");
         }

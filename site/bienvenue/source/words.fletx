@@ -30,7 +30,7 @@ export fun nowWritten() { setWritten(true); }
 
 /// The order in which one sees them.
 /// (the live pages are for a window that can show them)
-export fun order(): List<Int> { return if (location.search.contains("sites")) [6, 0, 9, 10, 2, 3, 5, 4, 8, 7] else [6, 0, 9, 10, 2, 3, 5, 4, 8]; }
+export fun order(): List<Int> { return if (location.search.contains("sites")) [6, 0, 9, 10, 11, 2, 3, 5, 4, 8, 12, 7] else [6, 0, 9, 10, 11, 2, 3, 5, 4, 8, 12]; }
 export fun sceneNow(): Int { return scene(); }
 export fun nowScene(i: Int) { setScene(i); }
 export fun hush() { turn = turn + 1; setSeen(false); }
@@ -58,8 +58,10 @@ export fun sentence(): String {
     if (k == "jump") { return tr(fr: "Raté. Cliquez, pour voir.", en: "Nope. Now click somewhere."); }
     if (k == "pixels") { return tr(fr: "Elle a faim. Cliquez sur une luciole.", en: "She’s hungry. Click a firefly."); }
     if (k == "first") { return tr(fr: "Encore.", en: "More."); }
-    if (k == "ten") { return tr(fr: "Dix. Elle en veut toujours.", en: "Ten. Still hungry."); }
+    if (k == "hunted") { return tr(fr: "Elle n’a plus faim. Encore ?", en: "She’s full. Again?"); }
     if (k == "fluid") { return tr(fr: "Passez la main dedans.", en: "Run your hand through it."); }
+    if (k == "onehome") { return tr(fr: "Et de un. Poussez les autres vers elle.", en: "One home. Push the others to her."); }
+    if (k == "home") { return tr(fr: "Tout le monde est rentré.", en: "Everyone made it home."); }
     if (k == "splash") { return tr(fr: "Un clic change d’encre.", en: "Each click changes the ink."); }
     if (k == "board") { return tr(fr: "Changez sa carte.", en: "Change her card."); }
     if (k == "same") { return tr(fr: "Du HTML et du CSS, sans navigateur caché.", en: "Plain HTML and CSS, no hidden browser."); }
@@ -72,6 +74,7 @@ export fun sentence(): String {
     if (k == "lily") { return tr(fr: "Passez la main sur les pétales.", en: "Brush the petals open."); }
     if (k == "petals") { return tr(fr: "Un par un.", en: "One by one."); }
     if (k == "bloom") { return tr(fr: "Faites-la tourner.", en: "Now give it a spin."); }
+    if (k == "name") { return tr(fr: "Écrivez, puis soufflez dessus.", en: "Type it, then brush it away."); }
     if (k == "bench") { return tr(fr: "Pariez sur un têtard.", en: "Bet on a tadpole."); }
     if (k == "racing") { return tr(fr: "Les trois tournent vraiment, ici.", en: "All three are really running, right here."); }
     if (k == "timing") { return tr(fr: "On les reprend un par un.", en: "Now each one alone."); }

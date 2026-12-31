@@ -8,7 +8,7 @@ import words.{tr, say, lineNow, sceneNow};
 import sound.{sfx};
 import frog.{Seated, Frog, Pose};
 import flower.{Flower, Blooms, flowerPress};
-import letterbox.{Letters, Leaves};
+import letterbox.{Letters, Leaves, nameFocus};
 
 // One pond, made of elements of the page and nothing else: a sky, a sun, hills, mist, water, a lily, a frog. One travels along it: the hour, the lily and the name stay as
 // one left them. Each part has a name (data-part): « under the surface » (under.fletx) opens this very page.
@@ -70,7 +70,7 @@ export fun hourNow(): Float { return hour; }
 export fun pondWay(): Float { return way.v; }
 export fun pondHorizon(): Float { return horizon; }
 export fun pondFrog(): Frog? { return frog; }
-fun part(name: String): Element? { return box?.querySelector("[data-part='" + name + "']"); }
+fun part(name: String): Element? { return stage().one("[data-part='" + name + "']"); }
 fun put(e: Element?, id: String, k: String, v: String) {
     const key: String = id + k;
     if (e == null || wrote.get(key) == v) { return; }
@@ -93,7 +93,9 @@ fun noLines(): List<String> { const none: List<String> = []; return none; }
 fun own(name: String, k: String): Bool { const all = theirs.get(name); return all != null && all.contains(k); }
 fun paint(name: String, k: String, v: String) { if (own(name, k)) { return; }; put(part(name), name, k, v); }
 
-fun Star(i: Int): Node { return <i class={s.star} style={{"left": (chance(Float(i) + 0.3) * 100.0).toFixed(2) + "%", "top": (4.0 + chance(Float(i) + 40.7) * 50.0).toFixed(2) + "%", "width": str(3 + i % 3) + "px", "height": str(3 + i % 3) + "px"}}></i>; }
+/// (never two in one place, as chance alone does)
+fun spread(i: Int, by: Float): Float { const v: Float = 0.31 + Float(i + 1) * by; return v - Float(below(v)); }
+fun Star(i: Int): Node { return <i class={s.star} style={{"left": (100.0 * spread(i, 0.61803)).toFixed(2) + "%", "top": (4.0 + 50.0 * spread(i, 0.75488)).toFixed(2) + "%", "width": str(3 + i % 3) + "px", "height": str(3 + i % 3) + "px"}}></i>; }
 fun Reed(i: Int): Node {
     const tall: Float = [150.0, 214.0, 178.0, 246.0, 196.0, 132.0, 168.0][i];
     const x: Float = Float(i) * 27.0 + 10.0 * chance(Float(i) * 3.1);
@@ -104,7 +106,7 @@ fun Reed(i: Int): Node {
         {if (i % 2 == 1) <rect x={(x + lean - 7.0).toFixed(1)} y={(270.0 - tall - 44.0).toFixed(1)} width="14" height="52" rx="7" fill="currentColor"/> else <path d={"M" + x.toFixed(1) + ",270Q" + (x + 18.0).toFixed(1) + "," + (270.0 - tall * 0.5).toFixed(1) + " " + (x + 46.0).toFixed(1) + "," + (270.0 - tall * 0.74).toFixed(1) + "Q" + (x + 10.0).toFixed(1) + "," + (270.0 - tall * 0.3).toFixed(1) + " " + (x + 6.0).toFixed(1) + ",270Z"} fill="currentColor"/>}
     </g>;
 }
-fun Reeds(mark: String): Node { return <svg viewBox="0 0 220 270" width="220" height="270" data-reeds={mark}>{for (i in 0..REEDS) <Reed i={i}/>}</svg>; }
+fun Reeds(mark: String): Node { return <svg viewBox="0 0 220 270" width="220" height="270" style={{"overflow": "visible"}} data-reeds={mark}>{for (i in 0..REEDS) <Reed i={i}/>}</svg>; }
 
 export fun World(): Node {
     return <div class={s.world} data-world="">
@@ -159,9 +161,9 @@ export fun worldSize() {
     h = stage().h;
     horizon = Float(Int(h * 0.60));
     disc = min(w * 0.30, h * 0.20);
-    if (first) { sunX.put(w * 0.66); sunY.put(low()); } else { sunX.put(sunX.v / wasW * w); sunY.put(heightOf(hour)); }
-    set(b.querySelector("[data-hill='0']"), "d", ridge(horizon, h * 0.150, 1.2, w * 1.7));
-    set(b.querySelector("[data-hill='1']"), "d", ridge(horizon + 2.0, h * 0.075, 4.1, w * 2.2));
+    if (first) { sunX.put(w * 0.72); sunY.put(low()); } else { sunX.put(sunX.v / wasW * w); sunY.put(heightOf(hour)); }
+    set(stage().one("[data-hill='0']"), "d", ridge(horizon, h * 0.150, 1.2, w * 1.7));
+    set(stage().one("[data-hill='1']"), "d", ridge(horizon + 2.0, h * 0.075, 4.1, w * 2.2));
     wrote.clear();
     put(part("water"), "water", "top", px(horizon));
     put(part("water"), "water", "height", px(h - horizon + 2.0));
@@ -172,6 +174,7 @@ export fun worldEnter(i: Int, along: Bool) {
     idle = 0.0;
     way.to = at(i);
     if (!along) { way.put(at(i)); }
+    if (i == NAME) { setTimeout(fun() { nameFocus(); }, if (along) 900 else 200); }
     say(if (i == DAY) (if (pulled) "day" else "moon") else if (i == LILY) "lily" else if (i == NAME) "name" else "under");
 }
 fun at(i: Int): Float { return if (i == DAY) 0.0 else if (i == LILY) 1.0 else if (i == NAME) 2.0 else way.to; }
@@ -221,7 +224,7 @@ fun sun(dt: Float) {
     e?.setAttribute("aria-valuenow", str(Int(hour * 100.0)));
     const b = box;
     if (b == null || e == null) { return; }
-    const halos = e.querySelectorAll("[data-halo]");
+    const halos = stage().many("[data-halo]");
     for (i in 0..halos.length) {
         const r: Float = disc * [1.55, 2.35, 3.40][i] * (1.0 + 0.012 * sine(time * 1.1 + Float(i)));
         const id: String = "halo" + str(i);
@@ -232,12 +235,12 @@ fun sun(dt: Float) {
         put(halos[i], id, "background", c);
         put(halos[i], id, "opacity", ([0.20, 0.13, 0.09][i] * mix(0.45, 1.0, ease(0.0, 0.5, hour))).toFixed(3));
     }
-    put(e.querySelector("[data-disc]"), "disc", "opacity", (1.0 - ease(0.02, 0.24, hour)).toFixed(3));
-    put(e.querySelector("[data-pull]"), "pull", "opacity", if (pulled) "0" else "1");
-    const beads = e.querySelectorAll("[data-pull] i");
+    put(stage().one("[data-disc]"), "disc", "opacity", (1.0 - ease(0.02, 0.24, hour)).toFixed(3));
+    put(stage().one("[data-pull]"), "pull", "opacity", if (pulled) "0" else "1");
+    const beads = stage().many("[data-pull] i");
     for (i in 0..beads.length) { const q: Float = time * 1.1 - Float(i) * 0.16; put(beads[i], "bead" + str(i), "opacity", (0.18 + 0.82 * held(1.0 - size((q - Float(below(q))) * 2.4 - 0.5) * 2.0, 0.0, 1.0)).toFixed(3)); }
     // what the water gives back of it
-    const all = b.querySelectorAll("[data-glint]");
+    const all = stage().many("[data-glint]");
     const water: Float = h - horizon;
     for (i in 0..all.length) {
         const q: Float = Float(i) / Float(GLINTS);
@@ -255,17 +258,17 @@ fun land() {
     const b = box;
     if (b == null) { return; }
     paint("sky", "background", painted(shade(HOURS, SKY, hour)));
-    put(b.querySelector("[data-stars]"), "stars", "opacity", (1.0 - ease(0.10, 0.40, hour)).toFixed(3));
-    put(b.querySelector("[data-stars]"), "stars", "transform", "translate(" + px(-way.v * w * 0.04) + ",0px)");
+    put(stage().one("[data-stars]"), "stars", "opacity", (1.0 - ease(0.10, 0.40, hour)).toFixed(3));
+    put(stage().one("[data-stars]"), "stars", "transform", "translate(" + px(-way.v * w * 0.04) + ",0px)");
     for (i in 0..2) {
-        const e = b.querySelector("[data-hill='" + str(i) + "']");
+        const e = stage().one("[data-hill='" + str(i) + "']");
         const id: String = "hill" + str(i);
         put(e, id, "transform", "translate(" + px(-way.v * w * [0.16, 0.34][i]) + ",0px)");
         put(e, id, "fill", painted(shade(HOURS, [FAR, NEAR][i], hour)));
     }
     paint("water", "background", painted(shade(HOURS, WATER, hour)));
-    put(b.querySelector("[data-shore]"), "shore", "background", painted(between(shade(HOURS, WATER, hour), [255.0, 255.0, 255.0], 0.42)));
-    const waves = b.querySelectorAll("[data-wave]");
+    put(stage().one("[data-shore]"), "shore", "background", painted(between(shade(HOURS, WATER, hour), [255.0, 255.0, 255.0], 0.42)));
+    const waves = stage().many("[data-wave]");
     const pale = painted(between(shade(HOURS, WATER, hour), [255.0, 255.0, 255.0], 0.24));
     for (i in 0..waves.length) {
         const q: Float = chance(Float(i) + 2.4);
@@ -281,7 +284,7 @@ fun land() {
     }
     // the mist lies on the water at dawn, and the sun drinks it
     const thick: Float = ease(0.05, 0.34, hour) * (1.0 - ease(0.52, 0.90, hour));
-    const banks = b.querySelectorAll("[data-bank]");
+    const banks = stage().many("[data-bank]");
     for (i in 0..banks.length) {
         const id: String = "bank" + str(i);
         const wide: Float = w * [0.62, 0.44, 0.54, 0.36][i];
@@ -305,8 +308,8 @@ fun reeds(dt: Float) {
     paint("reeds", "color", painted(shade(HOURS, REED, hour)));
     const g = stage();
     const near: Bool = g.here && g.y > y - 290.0 * k && g.y < y + 10.0;
-    const real = e.querySelectorAll("[data-reeds='real'] [data-reed]");
-    const cast = e.querySelectorAll("[data-reeds='cast'] [data-reed]");
+    const real = stage().many("[data-reeds='real'] [data-reed]");
+    const cast = stage().many("[data-reeds='cast'] [data-reed]");
     for (i in 0..real.length) {
         const rx: Float = Float(i) * 27.0;
         const far: Float = size(g.x - x - rx * k);
@@ -322,8 +325,8 @@ fun reeds(dt: Float) {
     const from: Float = sunX.v - way.v * w * 0.10;
     const lean: Float = held((x + 90.0 * k - from) / w * 1.5, -1.1, 1.1) * mix(1.3, 0.5, hour);
     const long: Float = mix(1.15, 0.34, ease(0.1, 0.95, hour));
-    put(b.querySelector("[data-cast]"), "cast", "transform", "matrix(1,0," + (-lean * long).toFixed(4) + "," + (-long).toFixed(4) + ",0,0)");
-    put(b.querySelector("[data-cast]"), "cast", "opacity", (0.10 + 0.20 * ease(0.1, 0.5, hour)).toFixed(3));
+    put(stage().one("[data-cast]"), "cast", "transform", "matrix(1,0," + (-lean * long).toFixed(4) + "," + (-long).toFixed(4) + ",0,0)");
+    put(stage().one("[data-cast]"), "cast", "opacity", (0.10 + 0.20 * ease(0.1, 0.5, hour)).toFixed(3));
 }
 /// She rides her leaf, looks at what moves, and when the sun comes near her nose she cannot resist.
 fun her(dt: Float) {
@@ -367,8 +370,8 @@ fun eats(f: Frog, q: Pose, dt: Float, mx: Float, my: Float) {
     if (b == null) { return; }
     ateFor = ateFor + dt;
     const t = ateFor;
-    const tongue = b.querySelector("[data-lash] [data-tongue]") ?? b.querySelector("[data-tongue]");
-    const tip = b.querySelector("[data-tip]");
+    const tongue = stage().one("[data-world] [data-tongue]");
+    const tip = stage().one("[data-world] [data-tip]");
     if (ate == 1) {
         q.mouth = if (t > 0.10) 1.0 else 0.0;
         q.rise = if (t < 0.12) -0.42 else 0.62;

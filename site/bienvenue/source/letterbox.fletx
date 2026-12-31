@@ -1,9 +1,124 @@
 include std.dom;
 include "world.moss" as s;
-import sums.{mix, held, sine, cosine, ease, px, size, Spring};
+import sums.{mix, held, sine, cosine, ease, px, size, root, Spring};
+import colour.{painted, between};
+import stage.{stage, Stage, style, set, chance};
+import words.{tr, say, lineNow};
+import sound.{sfx};
 
-// The name one writes, a letter a leaf. (Being made.)
-export fun Leaves(): Node { return <div class={s.garden} data-part="name"></div>; }
-export class Letters { init() { }
-    fun live(b: Element, dt: Float, w: Float, h: Float, horizon: Float, from: Float, hour: Float, here: Bool) { }
+// The name one writes: each letter falls from the sky, becomes a leaf on the water, and is pushed like one. She cannot leave the dot of an i alone.
+
+const MOST = 12;
+const HUES: List<List<Float>> = [[255.0, 207.0, 92.0], [255.0, 122.0, 107.0], [245.0, 143.0, 186.0], [255.0, 253.0, 248.0], [134.0, 196.0, 64.0]];
+const UNDER_WATER: List<Float> = [9.0, 34.0, 40.0];
+
+store { name: String = "" }
+export fun nameNow(): String { return name(); }
+fun nth(i: Int): String { const n: String = name(); return if (i < n.length) n.substring(i, 1) else ""; }
+
+fun Leaf(i: Int): Node {
+    return <div class={s.leaf} data-leaf={str(i)}><svg viewBox="0 0 120 84" width="100%" height="100%" aria-hidden="true"><ellipse data-cast="" cx="60" cy="50" rx="58" ry="33" fill="#07161B" opacity="0.18"/><path data-fill="" d="M118,40A58,33 0 1 1 108,22L62,40Z"/></svg><span class={s.glyph}>{nth(i)}</span></div>;
 }
+export fun Leaves(): Node {
+    const field: Element = <input class={s.name} data-name="" type="text" maxlength={str(MOST)} spellcheck="false" autocomplete="off" autocapitalize="words" placeholder={tr(fr: "Votre prénom", en: "Your name")} aria-label={tr(fr: "Votre prénom", en: "Your name")} onInput={fun(e: Event) { writes((e.currentTarget as Element).value); }}/>;
+    return <div class={s.garden} data-part="name">{for (i in 0..MOST) <Leaf i={i}/>}<div class={s.ask} data-panel="" data-ask="">{field}</div></div>;
+}
+var fresh: Int = 0;
+fun writes(v: String) {
+    const t: String = if (v.length > MOST) v.substring(0, MOST) else v;
+    if (t.length > name().length) { sfx("letter" + str((t.length - 1) % 9)); } else if (t.length < name().length) { sfx("tick1"); }
+    setName(t);
+    fresh = fresh + 1;
+}
+
+class Boat {
+    var x: Spring
+    var y: Spring
+    var up: Spring
+    var there: Bool = false
+    var turn: Float = 0.0
+    var spin: Float = 0.0
+    init() { this.x = Spring(v: 0.0, stiff: 9.0, slow: 2.6); this.y = Spring(v: 0.0, stiff: 9.0, slow: 2.6); this.up = Spring(v: 1.0, stiff: 80.0, slow: 9.0); }
+}
+export class Letters {
+    var all: List<Boat> = []
+    var time: Float = 0.0
+    var wet: Float = 0.0
+    init() { for (i in 0..MOST) { this.all.add(Boat()); } }
+    /// from: where this part of the pond begins, on the window; here: one is there.
+    fun live(b: Element, dt: Float, w: Float, h: Float, horizon: Float, from: Float, hour: Float, here: Bool) {
+        const box = stage().one("[data-part='name']");
+        if (box == null) { return; }
+        const seen: Bool = from > -w * 0.95 && from < w * 0.98;
+        style(box, "visibility", if (seen) "visible" else "hidden");
+        if (!seen) { return; }
+        this.time = this.time + dt;
+        const g = stage();
+        const n: Int = name().length;
+        const wide: Float = held(w * 0.80 / Float(max(n, 5)), 46.0, min(w * 0.125, 168.0));
+        const tall: Float = wide * 0.7;
+        const line: Float = horizon + (h - horizon) * 0.33;
+        const lit: Float = ease(0.0, 0.55, hour);
+        const parts = stage().many("[data-leaf]");
+        for (i in 0..MOST) {
+            const p = this.all[i];
+            const e = parts[i];
+            const homeX: Float = w * 0.53 + (Float(i) - Float(n - 1) * 0.5) * wide * 1.02;
+            const homeY: Float = line + (if (i % 2 == 0) -0.10 else 0.12) * tall;
+            if (i < n && !p.there) { p.there = true; p.x.put(homeX + (chance(Float(i + fresh)) - 0.5) * 30.0); p.y.put(homeY); p.up.put(1.0); p.up.v = 1.0; p.up.to = 0.0; p.up.d = 0.0; p.turn = (chance(Float(i) + 2.0) - 0.5) * 10.0; }
+            if (i >= n && p.there) { p.there = false; p.up.to = -0.7; p.up.stiff = 40.0; }
+            if (i < n) { p.up.stiff = 80.0; p.up.to = 0.0; }
+            p.x.to = homeX;
+            p.y.to = homeY + 3.0 * sine(this.time * 1.3 + Float(i) * 0.9);
+            // the hand pushes them, as the wind of it would
+            if (here && g.here && i < n) {
+                const dx: Float = p.x.v + from - g.x;
+                const dy: Float = (p.y.v - g.y) * 1.5;
+                const far: Float = root(dx * dx + dy * dy) + 0.001;
+                const reach: Float = wide * 0.95;
+                if (far < reach) { const k: Float = (1.0 - far / reach); p.x.d = p.x.d + (dx / far * 2600.0 + held(g.u, -1500.0, 1500.0) * 5.0) * k * dt; p.y.d = p.y.d + (dy / far * 1500.0 + held(g.v, -1500.0, 1500.0) * 3.0) * k * dt; p.spin = p.spin + held(g.u, -1500.0, 1500.0) * 0.05 * k * dt * 60.0 * dt; }
+            }
+        }
+        // two leaves never lie on each other
+        for (i in 0..n) { for (j in (i + 1)..n) {
+            const a = this.all[i];
+            const c = this.all[j];
+            const dx: Float = c.x.v - a.x.v;
+            const dy: Float = (c.y.v - a.y.v) * 1.6;
+            const far: Float = root(dx * dx + dy * dy) + 0.001;
+            const room: Float = wide * 0.94;
+            if (far < room) { const k: Float = (room - far) * 34.0 * dt; a.x.d = a.x.d - dx / far * k * 9.0; c.x.d = c.x.d + dx / far * k * 9.0; a.y.d = a.y.d - dy / far * k * 5.0; c.y.d = c.y.d + dy / far * k * 5.0; }
+        } }
+        for (i in 0..MOST) {
+            const p = this.all[i];
+            const e = parts[i];
+            p.x.step(dt);
+            p.y.step(dt);
+            const was: Float = p.up.v;
+            p.up.step(dt);
+            // it touches the water: a sound, and its neighbours feel it
+            if (i < n && was > 0.02 && p.up.v <= 0.02 && p.up.d < -1.0) { sfx("plop"); for (j in 0..n) { if (j != i) { const dx: Float = this.all[j].x.v - p.x.v; this.all[j].x.d = this.all[j].x.d + (if (dx > 0.0) 1.0 else -1.0) * 60.0 / (1.0 + size(dx) / wide); } } }
+            p.spin = p.spin - (p.spin * 1.7 + p.turn * 5.0) * dt;
+            p.turn = held(p.turn + p.spin * dt * 8.0, -50.0, 50.0);
+            const gone: Bool = i >= n && p.up.v < -0.5;
+            style(e, "display", if (gone || (i >= n && !p.there && p.up.v > 0.9)) "none" else "block");
+            if (gone) { continue; }
+            const sky: Float = held(p.up.v, 0.0, 1.0);
+            const deep: Float = held(-p.up.v, 0.0, 1.0);
+            const squash: Float = held(size(p.up.v) * 1.6, 0.0, 0.3) * (if (p.up.v < 0.0) 1.0 else 0.0);
+            style(e, "width", px(wide));
+            style(e, "height", px(tall));
+            style(e, "font-size", px(wide * 0.62));
+            style(e, "z-index", str(Int(held((p.y.v - horizon) / 4.0, 1.0, 90.0))));
+            style(e, "transform", "translate(" + px(p.x.v + from - wide * 0.5) + "," + px(p.y.v - tall * 0.5 - sky * (p.y.v + tall)) + ") rotate(" + (p.turn * 0.35 + sky * 40.0 * (chance(Float(i) + 5.0) - 0.5)).toFixed(2) + "deg) scale(" + (1.0 + squash).toFixed(3) + "," + (1.0 - squash).toFixed(3) + ")");
+            style(e, "opacity", (1.0 - deep * 1.6).toFixed(3));
+            const fill = e.querySelector("[data-fill]");
+            if (fill != null) { set(fill, "fill", painted(between(UNDER_WATER, HUES[i % 5], mix(0.42, 1.0, lit)))); }
+        }
+        const ask = stage().one("[data-ask]");
+        style(ask, "transform", "translate(" + px(from + w * 0.5 - min(w * 0.44, 420.0)) + "," + px(h * 0.17) + ")");
+        style(ask, "opacity", held(1.0 - size(from) / w * 3.0, 0.0, 1.0).toFixed(3));
+        style(ask, "color", if (hour < 0.36) "#EFF7F2" else "#07161B");
+    }
+}
+export fun nameFocus() { const f = stage().one("[data-name]"); if (f != null) { f.focus(); } }

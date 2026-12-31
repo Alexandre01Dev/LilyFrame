@@ -14,6 +14,7 @@ import film.{filmMade, filmSize, filmEnter, filmLeave, filmSkip, filmPlay, filmL
 import sites.{sitesThere, sitesMade, sitesEnter, sitesLeave, sitesSize, sitesLive, sitesNext, sitesKey, sitesPress, sitesRest};
 import bench.{benchMade, benchEnter, benchLive, benchKey};
 import world.{inPond, worldMade, worldSize, worldEnter, worldLive, worldPress, worldSpace, LILY};
+import current.{currentMade, currentEnter, currentSize, currentLive};
 import sound.{sfx, prime, soundMade, soundLive};
 import veil.{veil, veilStays};
 
@@ -102,6 +103,7 @@ fun resized(root: Element) {
     if (made > 2) { fluidSize(); }
     if (sceneNow() == 1) { flatSize(); }
     if (sceneNow() == 5) { gesturesSize(); }
+    if (sceneNow() == 3) { currentSize(); }
     if (inPond(sceneNow())) { worldSize(); }
     if (sceneNow() == 7) { sitesSize(); }
     filmSize();
@@ -118,6 +120,8 @@ fun opens(root: Element) {
     if (seven != null && sitesThere()) { sitesMade(seven); }
     const eight = box(8);
     if (eight != null) { benchMade(eight); }
+    const three = box(3);
+    if (three != null) { currentMade(three); }
     const nine = box(9);
     if (nine != null) { worldMade(nine); }
     onPixels(root, fun(a: Int, b: Int) { resized(root); });
@@ -158,6 +162,8 @@ fun keyed(e: Event) {
     if (sceneNow() == 5 && gesturesKey(e, true)) { return; }
     if (sceneNow() == 8 && benchKey(e)) { return; }
     const held_ = document.activeElement;
+    // (one writes: the keys are letters. Enter and Escape give them back)
+    if (held_ != null && held_.hasAttribute("data-name")) { if (e.key == "Enter" || e.key == "Escape") { held_.blur(); }; return; }
     const free = held_ == null || held_.closest("button") == null;
     if (e.key == "Escape" && isOpen()) { opens_(false); return; }
     if (e.key == "Escape") { if (sceneNow() == 0) { nightSkip(); }; if (sceneNow() == 1) { flatSkip(); }; if (sceneNow() == 6) { filmSkip(); } }
@@ -207,7 +213,7 @@ fun needs(i: Int): List<String> {
     if (i == 5) { return ["veil4", "press", "hold", "done", "day", "moon", "boing", "throw", "pick", "tick0", "tick1", "letter4", "string3"]; }
     if (i == 4) { return ["veil2", "croak", "tick0", "tick1", "day", "moon", "pop"]; }
     if (i == 2) { return ["veil3", "shoot", "bite"]; }
-    if (i == 3) { return ["veil5", "splash", "plop"]; }
+    if (i == 3) { return ["veil5", "splash", "plop", "croak", "pop", "done"]; }
     if (i == 6) { return ["pop", "boing", "press", "plop", "shoot", "gust", "splash"]; }
     if (inPond(i)) { return ["pick", "throw", "day", "moon", "tongue", "gulp", "pop", "tick1", "done", "letter0", "letter1", "letter2", "letter3", "letter4", "letter5", "letter6", "letter7", "letter8"]; }
     if (i == 8) { return ["veil0", "gust", "tick0", "pick", "press", "pop", "croak", "done"]; }
@@ -225,7 +231,7 @@ fun show(i: Int) {
     if (i == 0) { nightEnter(); }
     if (i == 1) { flatSize(); flatEnter(); }
     if (i == 2) { pixelsEnter(); }
-    if (i == 3) { fluidEnter(); }
+    if (i == 3) { fluidEnter(); currentEnter(); }
     if (i == 4) { boardEnter(); }
     if (i == 5) { gesturesEnter(); }
     if (i == 7) { sitesEnter(); }
@@ -240,7 +246,7 @@ fun live(dt: Float) {
     if (k == 0) { nightLive(dt); }
     if (k == 1) { flatLive(dt); }
     if (k == 2) { pixelsLive(dt); }
-    if (k == 3) { fluidLive(dt); }
+    if (k == 3) { fluidLive(dt); currentLive(dt); }
     if (k == 4) { boardLive(dt); }
     if (k == 5) { gesturesLive(dt); }
     if (k == 6) { filmLive(dt); }
