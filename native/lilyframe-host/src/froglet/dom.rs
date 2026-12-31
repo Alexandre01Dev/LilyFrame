@@ -575,8 +575,49 @@ pub fn check_attribute(name: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `style` with `value` for what it says of `name`, when it is written as `write_style` writes one, with nothing said twice in
+/// it; None otherwise, and when it says nothing of `name`.
+fn with_value(style: &str, name: &str, value: &str) -> Option<String> {
+    let (mut keys, mut count) = ([""; 12], 0);
+    let (mut at, mut place) = (0, None);
+    while at < style.len() {
+        let rest = &style[at..];
+        let (colon, end) = (rest.find(':')?, rest.find(';')?);
+        let (key, said) = (&rest[..colon], rest.get(colon + 1..end)?.strip_prefix(' ')?);
+        if key.is_empty() || key.trim() != key || said.trim() != said || count == keys.len() || keys[..count].contains(&key) {
+            return None;
+        }
+        (keys[count], count) = (key, count + 1);
+        if key == name {
+            place = Some((at + colon + 2, at + end));
+        }
+        at += end + 1;
+        if at < style.len() {
+            // (A space before another, and only then.)
+            at += style[at..].strip_prefix(' ').filter(|rest| !rest.is_empty()).map(|_| 1)?;
+        }
+    }
+    let (from, to) = place?;
+    let mut text = String::with_capacity(style.len() + value.len());
+    text.push_str(&style[..from]);
+    text.push_str(value);
+    text.push_str(&style[to..]);
+    Some(text)
+}
+
 /// A style's text a page script may give (the web build's `css`): no script URL, no CSS expression or binding.
 pub fn check_css(value: &str) -> Result<(), String> {
+    // (Each of the words refused has a j, a v, a z or an x before a p in it: most styles have none.)
+    let mut before = 0;
+    let none = value.bytes().all(|b| {
+        let b = b.to_ascii_lowercase();
+        let fine = !(matches!(b, b'j' | b'v' | b'z') || before == b'x' && b == b'p');
+        before = b;
+        fine
+    });
+    if none {
+        return Ok(());
+    }
     let lower = lower(value);
     let followed = |word: &str, by: char| {
         lower.match_indices(word).any(|(at, _)| lower[at + word.len()..].trim_start().starts_with(by))
@@ -1883,13 +1924,25 @@ impl FrogletWorld {
             }
             110..=112 => {
                 let e = self.element_handle(c.node)?;
+                if c.op == 110 {
+                    if !css_property(&t1) {
+                        return refuse(format!("'{}' is not a CSS property.", short(&t1)));
+                    }
+                    check_css(&t2).map_err(|m| (1, m))?;
+                    // (What an animation writes at each frame: another value of what the style says already.)
+                    if !t2.is_empty()
+                        && let Some(text) = self.attr(e, "style").and_then(|style| with_value(style, &t1, &t2))
+                    {
+                        check_css(&text).map_err(|m| (1, m))?;
+                        if self.attr(e, "style") != Some(text.as_str()) {
+                            self.write_attr(e, "style", Some(&text));
+                        }
+                        return Ok(Answer::Nothing);
+                    }
+                }
                 let mut map = self.style_map(e);
                 match c.op {
                     110 => {
-                        if !css_property(&t1) {
-                            return refuse(format!("'{}' is not a CSS property.", short(&t1)));
-                        }
-                        check_css(&t2).map_err(|m| (1, m))?;
                         if t2.is_empty() {
                             map.retain(|(k, _)| *k != t1);
                         } else {
@@ -3381,6 +3434,50 @@ fn drawn_rect_value(layout: &[f64], op: u32) -> i64 {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    /// A property set again is written where it was said, as the whole style written anew would have it.
+    #[test]
+    fn a_value_set_again_is_put_in_its_place() {
+        let slow = |style: &str, name: &str, value: &str| {
+            let mut map: Vec<(String, String)> = Vec::new();
+            for part in style.split(';') {
+                if let Some(i) = part.find(':').filter(|i| *i > 0) {
+                    let (k, v) = (part[..i].trim().to_string(), part[i + 1..].trim().to_string());
+                    match map.iter_mut().find(|(n, _)| *n == k) {
+                        Some(entry) => entry.1 = v,
+                        None => map.push((k, v)),
+                    }
+                }
+            }
+            map.iter_mut().find(|(k, _)| k == name)?.1 = value.to_string();
+            Some(map.iter().map(|(k, v)| format!("{k}: {v};")).collect::<Vec<_>>().join(" "))
+        };
+        for (style, plain) in [
+            ("transform: translate(1px,2px);", true),
+            ("color: red; transform: scale(2); opacity: .5;", true),
+            ("--a: ; transform: x; b: url(http://a/b);", true),
+            ("transform: a", false),
+            ("transform:a;", false),
+            ("transform: a; ", false),
+            ("transform: a;  color: b;", false),
+            ("transform: a;color: b;", false),
+            ("transform: a; transform: b;", false),
+            ("color: a; color: b; transform: c;", false),
+            ("b: url(data:a;b,c); transform: d;", false),
+            (" transform: a;", false),
+            ("transform:  a;", false),
+            ("transform : a;", false),
+            ("color: red;", false),
+            ("", false),
+            (";", false),
+        ] {
+            for value in ["translate(3.5px,4px)", "", "a; b: c", " d "] {
+                let quick = super::with_value(style, "transform", value);
+                assert_eq!(quick.is_some(), plain, "{style}");
+                assert!(quick.is_none() || quick == slow(style, "transform", value), "{style} {value}: {quick:?}");
+            }
+        }
+    }
 
     #[test]
     fn attributes_are_checked_as_the_web_build_checks_them() {
