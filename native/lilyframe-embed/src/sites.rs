@@ -4,7 +4,7 @@
 //! Such a page is given nothing of the program's: no `lilyframe` object, no word, no file, no origin that may ask for more;
 //! nothing of this machine nor of the local network, even where the user names it; no clipboard, no file to keep, no other
 //! program opened. Its cookies and its storage are in memory, its files in a folder that goes with it (`forget`), or at the
-//! next start after a crash (`library::Folder`). Its picture is a copy it cannot reach.
+//! next start after a crash (`library::Folder`). Its picture is the surface it drew in, or a copy of it (`Window::surfaces`).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -17,7 +17,7 @@ use crate::page::Next;
 pub use crate::picture::{Pixels, Rect};
 use crate::web::Said;
 use crate::web::kit::Kit;
-pub use crate::web::{Compiled, Shown, Ways, Window};
+pub use crate::web::{Compiled, Given, Shown, Ways, Window};
 
 /// Whose folders those of these pages are (`library::Folder`): no view has this number.
 const FOLDERS: u64 = u64::MAX;
@@ -58,6 +58,8 @@ pub struct Page {
 #[derive(Default)]
 pub struct Turn {
     pub picture: Option<Shown>,
+    /// In place of it, where `Window::surfaces` says so.
+    pub given: Option<Given>,
     pub news: Vec<News>,
 }
 
@@ -129,7 +131,7 @@ impl Page {
         if std::mem::replace(&mut self.busy, busy) != busy {
             news.push(News::Busy(busy));
         }
-        Turn { picture: turned.picture, news }
+        Turn { picture: turned.picture, given: turned.given, news }
     }
 
     /// When it wants a turn that `wake` does not ask for.

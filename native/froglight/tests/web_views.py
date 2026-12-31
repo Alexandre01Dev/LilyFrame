@@ -26,6 +26,9 @@ addEventListener('click', () => { if (asked) window.open(asked, '_blank'); });
 addEventListener('mousedown', (e) => { document.body.style.background = 'rgb(0,128,0)'; say('pressed', e.clientX + ',' + e.clientY); });
 </script>'''
 
+# Others, for an address that holds their name.
+PAGES = {}
+
 
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
@@ -37,7 +40,7 @@ class Server(http.server.ThreadingHTTPServer):
             def do_GET(self):
                 server.seen.append(self.path)
                 server.cookies.append((self.path, self.headers.get('Cookie', '')))
-                body = b'' if self.path.startswith('/said') else PAGE.encode()
+                body = b'' if self.path.startswith('/said') else next((p for name, p in PAGES.items() if name in self.path), PAGE).encode()
                 self.send_response(200)
                 for name, value in (('Content-Type', 'text/html'), ('Content-Length', len(body))):
                     self.send_header(name, str(value))
@@ -77,11 +80,11 @@ def main(program, page):
 
         def run(url, *more, grant='froglet-native,web-views'):
             shot.unlink(missing_ok=True)
-            out = subprocess.run([program, '--site', page, '--page', f'index.html?{url}', '--grant', grant, '--size', '480x300', '--app', *more, '--capture', shot],
+            out = subprocess.run([program, '--site', page, '--page', f'app.html?{url}', '--grant', grant, '--size', '480x300', '--app', *more, '--capture', shot],
                                  capture_output=True, text=True, timeout=60)
             text = out.stdout + out.stderr
             assert out.returncode == 0 and shot.is_file(), text
-            return text, [json.loads(line) for line in re.findall(r'heard (\{.*\})', text)]
+            return text, [json.loads(line) for line in re.findall(r'froglet: message heard (\{.*\})', text)]
 
         # Shown flat, where our page says, with what it has to say, and a press in it is its own.
         server = Server()
@@ -90,7 +93,7 @@ def main(program, page):
         assert heard and all(h['id'] == 1 for h in heard), text
         last = {k: v for h in heard for k, v in h.items()}
         assert last['title'] == 'Theirs' and last['url'] == server.at('/a') and last['busy'] is False and last['back'] is False, heard
-        assert any(h.get('focus') for h in heard) and 'our page was pressed' not in text, text
+        assert any(h.get('focus') for h in heard) and 'froglet: message pressed' not in text, text
         assert '/said?pressed=20%2C20' in server.seen, server.seen
         # It has nothing of ours.
         assert '/said?has=' in server.seen and '/said?send=undefined%20undefined' in server.seen, server.seen
@@ -109,7 +112,7 @@ def main(program, page):
         # Turned, it takes no pointer: our page does.
         server = Server()
         text, _ = run('turned,' + server.at(), '--web-views-near', '--wait', '3000', '--click', '200,160', '--wait', '500')
-        assert near(pixel(shot, 200, 160), RED) and 'our page was pressed' in text, (text, pixel(shot, 200, 160))
+        assert near(pixel(shot, 200, 160), RED) and 'froglet: message pressed' in text, (text, pixel(shot, 200, 160))
         assert not any('pressed' in path for path in server.seen), server.seen
 
         # Nothing of this machine is reached but by a test's word, and it is said.

@@ -24,6 +24,7 @@ use super::link::{Main, Socket, WRITTEN};
 use super::meet::{Document, Place, Sends, Wake};
 pub use super::surface::Picture;
 use super::surface::{Arrivals, Service, secret};
+use super::surface::Given;
 use super::view::{News, Out, View, scheme};
 pub use super::view::{Seen, Window};
 
@@ -314,6 +315,11 @@ impl Host {
         lock(&self.shared.news).as_mut()?.picture.take()
     }
 
+    /// The page host's own surface with its last picture, where they are handed over (`Window::surfaces`).
+    pub fn given(&self) -> Option<Given> {
+        lock(&self.shared.news).as_mut().and_then(|news| news.given.take())
+    }
+
     /// What else came.
     pub fn seen(&self) -> Vec<Seen> {
         lock(&self.shared.news).as_mut().map(News::take).unwrap_or_default()
@@ -374,6 +380,7 @@ fn begin(kit: &Kit, document: Document, window: Window, wake: Wake) -> Result<Ho
         shared: shared.clone(),
         arrivals: arrivals.clone(),
         file: place.view_socket(),
+        surfaces: window.surfaces,
         child: pid,
         secret: secret.clone(),
         rendezvous: service.name().to_owned(),
@@ -797,7 +804,7 @@ fn last_words(pid: i32, errors: &mut std::io::PipeReader, fonts: &mut Fonts, end
                 if let Some(why) = fonts.look() {
                     end(why);
                 }
-            } else if !take(errors) {
+            } else if event.filter == READ && !take(errors) {
                 change(fd as usize, READ, DELETE, 0);
             }
         }
@@ -960,7 +967,7 @@ mod tests {
     #[test]
     fn init_is_one_object() {
         let window =
-            Window { width: 3, height: 2, scale: 1.0, visible: true, focused: true, dark: true, transparent: false, hz: 60.0 };
+            Window { width: 3, height: 2, scale: 1.0, visible: true, focused: true, dark: true, transparent: false, hz: 60.0, surfaces: false };
         for (document, network) in [("", false), ("\"network\":true,\"url\":\"https://a.example/\"", true)] {
             let init = json::parse(&init_text(&window, document)).expect("JSON");
             assert_eq!(init.get("network").and_then(Json::boolean).unwrap_or(false), network);

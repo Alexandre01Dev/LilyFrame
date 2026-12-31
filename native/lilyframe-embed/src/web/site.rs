@@ -383,7 +383,7 @@ impl Site {
         }
         let Some(host) = &self.host else { return t };
         self.ready = self.ready || self.web.is_ready(self.here);
-        let (picture, seen) = (host.picture(), host.seen());
+        let (picture, given, seen) = (host.picture(), host.given(), host.seen());
         let mut ended = None;
         for seen in seen {
             match seen {
@@ -406,17 +406,19 @@ impl Site {
             }
             self.busy = Instant::now();
         }
-        if let Some(p) = picture {
+        if picture.is_some() || given.is_some() {
             let now = Instant::now();
             self.moving = self.pictured.is_some_and(|at| now.duration_since(at) < QUIET);
             (self.pictured, self.busy) = (Some(now), now);
-            t.picture = Some(Shown { canvas: p.canvas, width: p.width, height: p.height, scale: p.scale, dirty: p.dirty });
+            t.given = given;
+            t.picture = picture.map(|p| Shown { canvas: p.canvas, width: p.width, height: p.height, scale: p.scale, dirty: p.dirty });
             self.is_there(&mut t);
         } else if ended.is_none() {
             // A hidden page is not drawn: it is there once it has run.
             let hidden = !self.window.visible && self.loaded;
             if !self.open && (hidden || self.since.elapsed() >= BLANK) {
-                t.picture = Some(self.blank());
+                // (Who draws from surfaces draws a page's colour under it.)
+                t.picture = (!self.window.surfaces).then(|| self.blank());
                 self.opens(&mut t);
             }
             if hidden {
@@ -608,7 +610,7 @@ impl Site {
 impl Site {
     pub fn of_nobody(view: u64) -> Site {
         let window =
-            Window { width: 10, height: 10, scale: 1.0, visible: true, focused: true, dark: false, transparent: false, hz: 60.0 };
+            Window { width: 10, height: 10, scale: 1.0, visible: true, focused: true, dark: false, transparent: false, hz: 60.0, surfaces: false };
         let mut site = Site::with(Kit { read: "".into(), program: "".into(), engine: None, bridge: "".into() }, view, window);
         (site.host, site.open) = (Some(Host::of_nobody(window)), true);
         site

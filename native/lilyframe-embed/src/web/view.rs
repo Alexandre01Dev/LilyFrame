@@ -17,7 +17,7 @@ use lilyframe_host::view_link::{self, Frame, Input, Layout, kind};
 use super::Compiled;
 use super::host::{End, Shared, WINDOW, lock};
 use super::link::{NO_KIND, Room, Socket, read};
-use super::surface::{Arrivals, Canvases, Picture};
+use super::surface::{Arrivals, Canvases, Given, Picture, Surface};
 use crate::picture::{MAX_DIRTY, Rect, fewer};
 
 /// How the view is, for the page host.
@@ -33,6 +33,8 @@ pub struct Window {
     pub transparent: bool,
     /// Pictures a second at most.
     pub hz: f32,
+    /// Its pictures are handed over in the page host's own surfaces (`Host::given`), and not copied. Read at the start only.
+    pub surfaces: bool,
 }
 
 /// What the page host tells the application. The last title, cursor and caret only; eight addresses at most.
@@ -56,6 +58,7 @@ pub enum Seen {
 /// What the application has not taken yet.
 #[derive(Default)]
 pub struct News {
+    pub given: Option<Given>,
     pub compiled: Option<Compiled>,
     pub picture: Option<Picture>,
     pub title: Option<String>,
@@ -71,7 +74,7 @@ pub struct News {
 impl News {
     pub fn is_empty(&self) -> bool {
         let little = self.title.is_none() && self.cursor.is_none() && self.caret.is_none() && !self.loaded;
-        little && self.compiled.is_none() && self.picture.is_none() && self.opens.is_empty() && self.ended.is_none()
+        little && self.compiled.is_none() && self.given.is_none() && self.picture.is_none() && self.opens.is_empty() && self.ended.is_none()
     }
 
     pub fn open(&mut self, address: &str) {
@@ -269,6 +272,7 @@ pub struct View {
     pub arrivals: Arc<Arrivals>,
     /// Where the page host listens.
     pub file: PathBuf,
+    pub surfaces: bool,
     pub child: i32,
     pub secret: String,
     pub rendezvous: String,
@@ -380,6 +384,9 @@ impl View {
 
     /// The picture a page host says it drew: copied from its surface, which is given back at once.
     fn show(&self, canvases: &mut Canvases, frame: &Frame) {
+        if self.surfaces {
+            return self.give(frame);
+        }
         let drawn = self.draw(canvases, frame);
         self.arrivals.forget(&frame.dropped);
         self.release(frame.surface);
@@ -391,6 +398,13 @@ impl View {
     /// None: nothing is to be shown, for it is the last picture again, or not one that was asked for. What a page says wrong
     /// here is not a rule broken: a size may be asked for while a picture of another is on its way.
     fn draw(&self, canvases: &mut Canvases, frame: &Frame) -> Option<Picture> {
+        let (surface, said, size, scale) = self.asked_for(frame)?;
+        canvases.draw(&surface, said, size, scale).ok()?
+    }
+
+    /// The surface of a frame, its size as the page host says it, what of it is the view's, and its pixels to a point.
+    #[allow(clippy::type_complexity)]
+    fn asked_for(&self, frame: &Frame) -> Option<(Arc<Surface>, (u32, u32), (u32, u32), f32)> {
         // (Under the page's own rows there may be a sheet of things apart, which no view of ours asks for.)
         let rows = if frame.page > 0 { frame.page.min(frame.height) } else { frame.height };
         let asked = lock(&self.shared.out).asked((frame.width, rows))?;
@@ -398,7 +412,27 @@ impl View {
         let size = crate::page::pixels(asked.size.0, asked.size.1, asked.scale);
         let surface = self.arrivals.wait(frame.surface, COMES)?;
         let said = (u32::try_from(frame.width).ok()?, u32::try_from(frame.height).ok()?);
-        canvases.draw(&surface, said, size, asked.scale).ok()?
+        Some((surface, said, size, asked.scale))
+    }
+
+    /// The same, handed over as it is; the one before it, not taken yet, goes back.
+    fn give(&self, frame: &Frame) {
+        let given = self.asked_for(frame).and_then(|(surface, said, size, _)| {
+            let (shared, id) = (Arc::downgrade(&self.shared), frame.surface);
+            let back = Box::new(move || {
+                if let Some(shared) = shared.upgrade() {
+                    shared.say(|out| out.waiting.push_back(Said::Release(id)));
+                }
+            });
+            let whole = size.0 > 0 && size.1 > 0 && size.0 <= said.0 && size.1 <= said.1;
+            surface.check(said).ok().filter(|_| whole).map(|_| Given::new(surface, said, size, back))
+        });
+        self.arrivals.forget(&frame.dropped);
+        let Some(given) = given else { return self.release(frame.surface) };
+        // (Let go of out of the lock: it says something to the page host.)
+        let mut before = Some(given);
+        self.shared.tell(|news| std::mem::swap(&mut news.given, &mut before));
+        drop(before);
     }
 
     fn release(&self, surface: u32) {
@@ -459,7 +493,7 @@ mod tests {
     use super::*;
 
     const WINDOW: Window =
-        Window { width: 801, height: 601, scale: 1.25, visible: true, focused: false, dark: false, transparent: false, hz: 60.0 };
+        Window { width: 801, height: 601, scale: 1.25, visible: true, focused: false, dark: false, transparent: false, hz: 60.0, surfaces: false };
 
     fn picture(value: u32, size: (u32, u32), dirty: Vec<Rect>) -> Picture {
         let canvas = Arc::new(crate::picture::Pixels::new(size.0 as usize * size.1 as usize, value));

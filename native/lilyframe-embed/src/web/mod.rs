@@ -48,6 +48,8 @@ mod view;
 pub use none::{Site, Window, there};
 #[cfg(target_os = "macos")]
 pub use site::{Site, Window, there};
+#[cfg(target_os = "macos")]
+pub use surface::Given;
 /// What shows a page, for `crate::sites`.
 #[cfg(target_os = "macos")]
 pub mod kit {
@@ -150,6 +152,9 @@ pub struct Shown {
 #[derive(Default)]
 pub struct Turned {
     pub picture: Option<Shown>,
+    /// In place of it, where `Window::surfaces` says so.
+    #[cfg(target_os = "macos")]
+    pub given: Option<Given>,
     pub said: Vec<Said>,
     /// The load the application waits for is answered.
     pub answered: Option<Result<(), String>>,

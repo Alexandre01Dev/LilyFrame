@@ -4119,8 +4119,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     #[cfg(all(feature = "web-views", target_os = "macos", target_arch = "aarch64"))]
     let mut sites = (grants.web_views && grants.froglet_native && electron_start.is_none() && args.view_out.is_none()).then(|| {
         let engine = engine::find().filter(|_| !cfg!(feature = "static-engine"));
+        // (FROGLIGHT_WEB_VIEWS_COPY=1: each picture copied, as where the engine opens no surface, to compare.)
+        let surfaces = std::env::var_os("FROGLIGHT_WEB_VIEWS_COPY").is_none() && canvas_surfaces::opens(e, window);
         // (Never for a shipped application, whose page comes from its own archive: `args.site` is a developer's folder.)
-        sites::Sites::new(engine.as_deref(), js::file().as_deref(), args.web_views_near && args.site.is_some())
+        sites::Sites::new(engine.as_deref(), js::file().as_deref(), args.web_views_near && args.site.is_some(), surfaces)
     });
     #[cfg(not(all(feature = "web-views", target_os = "macos", target_arch = "aarch64")))]
     let mut sites: Option<sites::Sites> = {
@@ -6930,7 +6932,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 }
                 settle = settle.max(1);
             }
-            s.draw(&mut list);
+            s.draw(&mut host, &mut list);
         }
         // The inspector: its UI's requests answered against the page just drawn, the overlay over it, its UI beside it.
         if !inspector.attends() {

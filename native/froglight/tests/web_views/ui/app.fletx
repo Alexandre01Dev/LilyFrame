@@ -1,14 +1,44 @@
 include std.dom;
+include std.webgl;
 
 // The page of tests/web_views.py: it stands one page of the web, whose address is after the `?` of its own, and writes what it hears of it.
-// `turned` in it: the page is turned, and takes no pointer.
+// `turned,` before the address: the page is turned, and takes no pointer. `six,`: six pages that float and turn at each picture, two of
+// which move (their addresses end in `moves`), for tests/web_views_measure.py.
+
+var six: Bool = false;
+var url: String = "";
+
+fun stands(id: Int, at: String, x: Int, y: Int, w: Int, h: Int, turn: String): String {
+    return "{\"id\":" + str(id) + ",\"url\":\"" + at + "\",\"x\":" + str(x) + ",\"y\":" + str(y) + ",\"w\":" + str(w) + ",\"h\":" + str(h) + ",\"seen\":1,\"round\":" + (if (six) "12" else "0") + turn + "}";
+}
+/// A turn about the upright axis: from one side to the other and back, in four seconds.
+fun leans(t: Float, i: Int): String {
+    const u: Float = t / 4000.0 + Float(i) * 0.17;
+    const part: Float = u - Float(Int(u));
+    const s: Float = 0.5 * (if (part < 0.5) 4.0 * part - 1.0 else 3.0 - 4.0 * part);
+    const c: Float = 1.0 - 0.5 * s * s;
+    return ",\"turn\":[" + c.toFixed(4) + ",0," + (-s).toFixed(4) + "," + (s / 1500.0).toFixed(7) + ",0,1,0,0," + s.toFixed(4) + ",0," + c.toFixed(4) + ",0,0,0,0,1]";
+}
+fun floats(t: Float) {
+    var said = "";
+    for (i in 0..6) {
+        const moves: String = if (i == 1 || i == 4) "moves" else "still";
+        said = said + (if (i == 0) "" else ",") + stands(i + 1, url + moves + str(i), 20 + (i % 3) * 420, 20 + (i / 3) * 390, 400, 370, leans(t, i));
+    }
+    send("sites", "{\"do\":\"stand\",\"list\":[" + said + "]}");
+    requestAnimationFrame(floats);
+}
 
 export fun App(): Node {
     const asked: String = location.search.replace("?", "");
-    const url: String = asked.replace("turned,", "");
-    const turn: String = if (asked.contains("turned,")) ",\"turn\":[0.8,0,-0.6,0,0,1,0,0,0.6,0,0.8,0,0,0,0,1]" else "";
-    onMessage(fun(channel: String, payload: String) { if (channel == "sites") { console.log("heard " + payload); } });
-    const root = <main style={{"height": "300px", "background": "rgb(0, 0, 255)"}} onClick={fun(e: Event) { console.log("our page was pressed"); }}></main>;
-    effect { send("sites", "{\"do\":\"stand\",\"list\":[{\"id\":1,\"url\":\"" + url + "\",\"x\":40,\"y\":60,\"w\":320,\"h\":200,\"seen\":1,\"round\":0" + turn + "}]}"); }
+    const turned: Bool = asked.contains("turned,");
+    six = asked.contains("six,");
+    url = asked.replace("turned,", "").replace("six,", "");
+    onMessage(fun(channel: String, payload: String) { if (channel == "sites") { send("heard", payload); } });
+    const root = <main style={{"height": "300px", "background": "rgb(0, 0, 255)"}} onClick={fun(e: Event) { send("pressed", "our page"); }}></main>;
+    effect {
+        if (six) { requestAnimationFrame(floats); }
+        else { send("sites", "{\"do\":\"stand\",\"list\":[" + stands(1, url, 40, 60, 320, 200, if (turned) ",\"turn\":[0.8,0,-0.6,0,0,1,0,0,0.6,0,0.8,0,0,0,0,1]" else "") + "]}"); }
+    }
     return root;
 }

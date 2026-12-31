@@ -6,14 +6,14 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use lilyframe_embed::sites::{News, Page, Shower, Window};
+use lilyframe_embed::sites::{Given, News, Page, Shower, Window};
 use lilyframe_host::composing::Composing;
 use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::json;
 use lilyframe_host::PointerKind;
-use lilyframe_host::view::{CursorShape, Host};
+use lilyframe_host::view::{CursorShape, Host, SharedTexture};
 use lilyframe_host::view_link::Input;
 use lilyframe_host::view_pages::{DEFAULT_BACKGROUND, Placement, draw_picture};
 use lilyframe_host::web_sites::{self, Asked, Stand};
@@ -30,6 +30,11 @@ struct Site {
     /// The name of its picture in the window's textures, the texture and its size in pixels.
     key: String,
     picture: Option<(u32, u32, u32)>,
+    /// Or the surface its page drew in, and those before it that a frame may still be drawn from: each goes back to its page
+    /// once none is (`Given`).
+    given: Option<Given>,
+    changed: bool,
+    before: Vec<Given>,
     cursor: u8,
     /// Its news since its page was last told.
     news: BTreeMap<&'static str, String>,
@@ -70,6 +75,8 @@ pub struct Sites {
     made: u64,
     changed: bool,
     near: bool,
+    /// Whether the engine draws from another process's surface.
+    surfaces: bool,
     /// To tell the page's logic.
     told: Vec<String>,
 }
@@ -83,8 +90,9 @@ pub struct Route {
 }
 
 impl Sites {
-    /// `engine`: None when it is linked into this program. `near`: a test's own server is reached.
-    pub fn new(engine: Option<&std::path::Path>, bridge: Option<&std::path::Path>, near: bool) -> Sites {
+    /// `engine`: None when it is linked into this program. `near`: a test's own server is reached. `surfaces`: the engine draws
+    /// from another process's surface (`canvas_surfaces::opens`); else each picture is copied.
+    pub fn new(engine: Option<&std::path::Path>, bridge: Option<&std::path::Path>, near: bool, surfaces: bool) -> Sites {
         let shower = std::env::current_exe().map_err(|e| e.to_string()).and_then(|program| {
             let bridge = bridge.ok_or("pages of the web need the scripts' library beside this program")?;
             Shower::new(&program, engine, bridge)
@@ -104,6 +112,7 @@ impl Sites {
             made: 0,
             changed: false,
             near,
+            surfaces,
             told: Vec::new(),
         }
     }
@@ -127,6 +136,7 @@ impl Sites {
             dark: self.dark,
             transparent: false,
             hz: self.hz,
+            surfaces: self.surfaces,
         }
     }
 
@@ -204,10 +214,14 @@ impl Sites {
                 return;
             }
         };
-        page.open(&at.url);
+        if !page.open(&at.url) {
+            // (Said once: it stands, with nothing in it, until it is sent somewhere.)
+            let why = json::quote("not an address of the web");
+            self.told.push(web_sites::told(&at.id, &BTreeMap::from([("busy", "false".to_owned()), ("failed", why)])));
+        }
         self.made += 1;
         let (key, url) = (format!("web-view:{}", self.made), at.url.clone());
-        self.all.push(Site { at, page, said: window, title: String::new(), url, key, picture: None, cursor: 1, news: BTreeMap::new() });
+        self.all.push(Site { at, page, said: window, title: String::new(), url, key, picture: None, given: None, changed: false, before: Vec::new(), cursor: 1, news: BTreeMap::new() });
     }
 
     fn shut(&mut self, host: &mut dyn Host, gone: impl Fn(&Site) -> bool) {
@@ -227,6 +241,11 @@ impl Sites {
         self.woken.store(false, Ordering::Release);
         for site in &mut self.all {
             let turn = site.page.turn();
+            if let Some(given) = turn.given {
+                site.before.extend(site.given.replace(given));
+                (site.changed, self.changed) = (true, true);
+            }
+            site.before.retain(Given::in_use);
             if let Some(shown) = turn.picture {
                 let rgba = rgba(&shown.canvas);
                 let texture = host.replace_texture(&site.key, shown.width, shown.height, &rgba);
@@ -245,6 +264,7 @@ impl Sites {
                         site.news.insert("busy", busy.to_string());
                     }
                     News::Failed(why) => {
+                        eprintln!("froglight: a page of the web did not come, or ended: {why}");
                         site.news.insert("busy", "false".to_owned());
                         site.news.insert("failed", json::quote(&why));
                     }
@@ -279,13 +299,30 @@ impl Sites {
     }
 
     pub fn wake_at(&self) -> Option<Instant> {
-        self.all.iter().filter_map(|s| s.page.next()).min()
+        // (A surface to give back: as soon as the graphics card is done with it.)
+        let back = self.all.iter().any(|s| !s.before.is_empty()).then(|| Instant::now() + Duration::from_millis(8));
+        self.all.iter().filter_map(|s| s.page.next()).chain(back).min()
     }
 
     /// Their pictures over the page's, each as it stands.
-    pub fn draw(&self, list: &mut DrawList) {
-        for site in &self.all {
-            draw_picture(list, &site.placement(), site.picture, self.scale);
+    pub fn draw(&mut self, host: &mut dyn Host, list: &mut DrawList) {
+        for site in &mut self.all {
+            let place = site.placement();
+            let picture = match &site.given {
+                Some(given) if place.visible => {
+                    let (whole, raw) = (given.whole, given.surface.raw() as u64);
+                    // (Complete when its page host said it: there is nothing to wait for.)
+                    let shared = SharedTexture { handle: raw, name: raw, ready: (0, 0), kept: Some(given.surface.clone()) };
+                    let texture = host.shared_texture(&site.key, whole.0, whole.1, &shared, std::mem::take(&mut site.changed));
+                    // (Its rows are the last first.)
+                    let part = |n: u32, of: u32| n as f32 / of as f32;
+                    let uv = Rect::new(0.0, 1.0, part(given.size.0, whole.0), -part(given.size.1, whole.1));
+                    Some((texture, given.size, uv))
+                }
+                Some(_) => None,
+                None => site.picture.map(|(texture, w, h)| (texture, (w, h), Rect::new(0.0, 0.0, 1.0, 1.0))),
+            };
+            draw_picture(list, &place, picture, self.scale);
         }
     }
 

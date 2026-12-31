@@ -35,7 +35,7 @@ impl Sites {
     pub fn wake_at(&self) -> Option<Instant> {
         match *self {}
     }
-    pub fn draw(&self, _: &mut DrawList) {
+    pub fn draw(&mut self, _: &mut dyn Host, _: &mut DrawList) {
         match *self {}
     }
     pub fn pointer(&mut self, _: PointerKind, _: (f32, f32), _: u32, _: i32) -> Route {
