@@ -84,6 +84,7 @@ mod resident;
 #[path = "../../lilyframe-jsbridge/src/private_dir.rs"]
 #[allow(dead_code)]
 mod private_dir;
+mod app_folder;
 mod proc_server;
 mod pointer_hold;
 mod screen;
