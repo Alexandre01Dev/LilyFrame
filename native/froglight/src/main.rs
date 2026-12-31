@@ -1868,6 +1868,10 @@ fn parse() -> Result<Args, String> {
     }
     if a.bundle.is_none() && a.site.is_none() && !a.launch.prepare {
         a.bundle = package::default_bundle();
+        // (A shipped application takes no argument: its maker's own says what its page may do.)
+        if let Some(words) = a.bundle.as_ref().and_then(|_| package::granted_by_its_maker()) {
+            a.grant.merge(&lilyframe_host::grants::Grants::parse_option(&words)?);
+        }
     }
     let _ = SCRIPTED_ARGUMENTS.set(scripted);
     // An Electron window's page is an Electron renderer: the network as Chromium gives it (`--net` says otherwise).
@@ -6665,6 +6669,13 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         // An app's title bar and the window's: regions, buttons' states, title.
         let told = app_chrome.sync(e, window, &mut view, scale);
+        if app_chrome.does_what_is_asked(e, window) {
+            if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
+                s.asked_to_go(w, &mut view, true);
+                s.page_left(w, &mut view, Instant::now() + lilyframe_host::electron::LAST_EVENTS);
+            }
+            break;
+        }
         if (told || screen_changed)
             && let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut())
             && of_page!(s.window_changed(w, &mut view)).is_none()

@@ -24,6 +24,8 @@ pub struct AppChrome {
     pub title_from_main: bool,
     title: Option<String>,
     undecorated: bool,
+    /// The window is its page's whole, and its page was told that it is heard.
+    borderless: bool,
     /// The regions last given to the engine, in client pixels (x, y, width, height each), and their kinds.
     rects: Vec<f32>,
     kinds: Vec<i32>,
@@ -151,6 +153,23 @@ impl AppChrome {
         }
     }
 
+    /// What a borderless window's page asked of it since the last frame, done. True: that it closes.
+    pub fn does_what_is_asked(&self, e: &Engine, window: i32) -> bool {
+        use lilyframe_host::app_window::{CLOSE, MINIMIZE, asked};
+        let Some(kind) = asked() else { return false };
+        let large = e.optional.window_is_maximized.is_some_and(|f| unsafe { f(window) } != 0);
+        let does = match kind {
+            CLOSE => return true,
+            MINIMIZE => e.optional.window_iconify,
+            _ if large => e.optional.window_restore,
+            _ => e.optional.window_maximize,
+        };
+        if let Some(does) = does {
+            unsafe { does(window) };
+        }
+        false
+    }
+
     /// Before each frame: what the window says to the page's title bar, and what the page's title bar says to the window.
     /// `scale` turns the page's CSS pixels into the window's client pixels. Returns true when the page is to hear of the
     /// window's state (`Scripts::window_changed`). (The screen the window is on is every window's, not an app's alone:
@@ -172,6 +191,10 @@ impl AppChrome {
             if let Some(undecorate) = e.optional.window_set_decorated {
                 unsafe { undecorate(window, 0) };
             }
+        }
+        if app.borderless() && !self.borderless {
+            self.borderless = true;
+            lilyframe_host::app_window::hears_its_page(true);
         }
         let regions = app.title_regions(view);
         if cfg!(target_os = "macos") {

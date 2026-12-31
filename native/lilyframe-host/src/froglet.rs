@@ -2167,6 +2167,7 @@ impl FrogletWorld {
         } else if crate::electron::active() {
             let message = format!("{{\"t\":\"send\",\"ch\":{},\"a\":[{}]}}", json::quote(&channel), json::quote(&payload));
             crate::electron::send_from_page(&message);
+        } else if channel == "window" && crate::app_window::ask(&payload) {
         } else {
             println!("froglet: message {} {}", channel, payload.replace('\n', "\\n"));
         }

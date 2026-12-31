@@ -40,6 +40,32 @@ pub fn default_bundle() -> Option<String> {
     Some(exe.with_file_name("app.lfb").to_str()?.to_owned())
 }
 
+/// What the maker of this application grants its own page (`--grant`'s words), said in the application's Info.plist under
+/// `FrogLightGrant`. An archive never adds a capability to itself (aot.rs): this one is said beside the program, in the file
+/// macOS seals with it, by who could as well have changed the program. Asked for the application beside this host alone
+/// ([`default_bundle`]), never for an archive a user opens.
+#[cfg(target_os = "macos")]
+pub fn granted_by_its_maker() -> Option<String> {
+    // Contents/MacOS/FrogLightApp
+    let plist = host().ok()?.parent()?.parent()?.join("Info.plist");
+    let text = fs::read_to_string(&plist).ok().filter(|t| t.len() < 1 << 20)?;
+    plist_text(&text, "FrogLightGrant")
+}
+#[cfg(not(target_os = "macos"))]
+pub fn granted_by_its_maker() -> Option<String> {
+    None
+}
+
+/// The text of a key of an XML property list; None when it is not there once, or is no text.
+#[cfg(any(target_os = "macos", test))]
+fn plist_text(plist: &str, key: &str) -> Option<String> {
+    let name = format!("<key>{key}</key>");
+    let mut found = plist.split(&name);
+    let (_, after, more) = (found.next()?, found.next()?, found.next());
+    let text = after.trim_start().strip_prefix("<string>")?.split_once("</string>")?.0;
+    (more.is_none() && !text.contains(['<', '&'])).then(|| text.trim().to_owned())
+}
+
 fn component(name: &str) -> Result<PathBuf, String> {
     let file = host()?.with_file_name(name);
     if !file.is_file() {
@@ -530,4 +556,20 @@ pub fn publish(
     }
     eprintln!("froglight: {} ({} bytes of static UI, no live CSS, JS or external assets)", output.display(), data.len());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_applications_maker_says_what_its_page_is_granted() {
+        let plist = "<dict>\n<key>CFBundleName</key><string>Pond</string>\n<key>FrogLightGrant</key>\n<string> froglet-native </string></dict>";
+        assert_eq!(plist_text(plist, "FrogLightGrant").as_deref(), Some("froglet-native"));
+        assert_eq!(plist_text(plist, "FrogLight"), None);
+        // Another kind of value, a key said twice, one with nothing after it: nothing is granted.
+        for wrong in ["<key>FrogLightGrant</key><true/>", "<key>FrogLightGrant</key><string>pty</string><key>FrogLightGrant</key><string>pty</string>", "<key>FrogLightGrant</key>"] {
+            assert_eq!(plist_text(wrong, "FrogLightGrant"), None, "{wrong}");
+        }
+    }
 }
