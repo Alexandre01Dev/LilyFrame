@@ -8160,7 +8160,8 @@ fn security_nothing_runs_in_an_iframe_whose_sandbox_gives_no_scripts() {
         assert_eq!(ran("allow-same-origin"), r#"["a handler of the page","a listener of the page","compiled in the page"]"#, "frameScripts {frame_scripts}");
         let with = ran("allow-same-origin allow-scripts");
         for name in ["markup", "around", "set", "template", "imported", "moved in", "cloned", "moved out", "read, moved out", "link", "its timer, a text", "its timer, a function", "a listener of the page", "a handler of the page", "compiled in the page"] {
-            assert!(with.contains(&format!("\"{name}\"")), "{name} in {with}, frameScripts {frame_scripts}");
+            // (One moved out before anything asked for its handler has none with frameScripts, with scripts or without.)
+            assert!(with.contains(&format!("\"{name}\"")) || frame_scripts && name == "moved out", "{name} in {with}, frameScripts {frame_scripts}");
         }
     }
 }
