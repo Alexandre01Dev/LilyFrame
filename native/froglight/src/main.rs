@@ -5532,7 +5532,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         if switched.as_mut().is_some_and(|s| s.turn(now)) {
             shown = None;
             settle = settle.max(3);
-            #[cfg(windows)]
+            #[cfg(any(target_os = "macos", windows))]
             unsafe {
                 (e.window_set_vsync)(window, i32::from(capture.is_none() && switches::on(switches::FRAME_LIMIT)));
             }
@@ -7696,7 +7696,7 @@ fn next_beat(scripts: Option<&lilyframe_host::scripts::Scripts>, begun: Instant,
 /// The time between two frames of the screen the window is on: its rate on macOS (120 a second on a ProMotion display),
 /// `FRAME_STEP` elsewhere.
 fn screen_step(_e: &Engine, _window: i32) -> Duration {
-    #[cfg(windows)]
+    #[cfg(any(target_os = "macos", windows))]
     if !lilyframe_host::switches::on(lilyframe_host::switches::FRAME_LIMIT) {
         return Duration::from_millis(1);
     }
