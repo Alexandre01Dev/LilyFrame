@@ -1,0 +1,18 @@
+// The five works in Froglet, one program: it waits for a work, does it, says what it computed, and waits again.
+using interop.c;
+
+import pace.{race_next, race_size, race_done, race_gives}
+include "sort.flet" as sort;
+include "bodies.flet" as bodies;
+include "trees.flet" as trees;
+include "words.flet" as words;
+include "shape.flet" as shape;
+
+while (true) {
+    const work = race_next();
+    if (work == 0) { race_done(sort.work(race_size())); }
+    else if (work == 1) { race_gives(bodies.work(race_size())); }
+    else if (work == 2) { race_done(trees.work(race_size())); }
+    else if (work == 3) { race_done(words.work(race_size())); }
+    else { race_done(shape.work(race_size())); }
+}

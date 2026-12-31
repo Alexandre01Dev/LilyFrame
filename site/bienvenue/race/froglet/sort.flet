@@ -1,0 +1,46 @@
+using interop.c;
+
+import pace.{race_at}
+
+// Quicksort, 100,000 numbers a round.
+
+fun split(all: List<Int>, low: Int, high: Int): Int {
+    const pivot: Int = all[high];
+    var i: Int = low;
+    for (j in low..high) {
+        if (all[j] < pivot) {
+            const kept: Int = all[i];
+            all[i] = all[j];
+            all[j] = kept;
+            i += 1;
+        }
+    }
+    const last: Int = all[i];
+    all[i] = all[high];
+    all[high] = last;
+    return i;
+}
+
+fun sort(all: List<Int>, low: Int, high: Int) {
+    if (low >= high) { return; }
+    const middle: Int = split(all, low, high);
+    sort(all, low, middle - 1);
+    sort(all, middle + 1, high);
+}
+
+export fun work(rounds: Int): Int {
+    var seed: Int = 12345;
+    var sum: Int = 0;
+    const all: List<Int> = [];
+    all.resize(100000, 0);
+    for (round in 0..rounds) {
+        for (i in 0..100000) {
+            seed = (seed * 1103515245 + 12345) % 2147483648;
+            all[i] = seed;
+        }
+        sort(all, 0, 99999);
+        for (i in 0..100) { sum = (sum * 31 + all[i * 1000]) % 1000000007; }
+        race_at(round);
+    }
+    return sum;
+}
