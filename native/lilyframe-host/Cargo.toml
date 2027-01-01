@@ -38,10 +38,10 @@ frog-memory = { git = "ssh://git@192.168.0.78/alexandre/frog-memory.git", rev = 
 image-webp = "0.2.5"
 
 # Photographs on the Mac (src/decode/jpeg.rs; SPEC.md, 2027-01-01). Without its `neon` and `x86`, which are its unsafe code: it
-# then forbids itself any, and reads files of the web. Built for speed in every program that ships: the profile
-# `package.zune-jpeg` of their Cargo.toml.
+# then forbids itself any, and reads files of the web. Called through a crate of ours, built for speed in every program that
+# ships (the profile `package.lilyframe_jpeg` of their Cargo.toml): its src/lib.rs says why.
 [target.'cfg(target_os = "macos")'.dependencies]
-zune-jpeg = { version = "0.5.19", default-features = false, features = ["std"] }
+lilyframe_jpeg = { path = "../lilyframe-jpeg" }
 
 # openat and O_NOFOLLOW for std.system's files (src/froglet/process_files.rs): their values differ by system and
 # architecture.
@@ -56,6 +56,9 @@ strip = "symbols"
 panic = "unwind"
 
 # (Its photographs: built for size, the reader takes twice as long. SPEC.md, 2027-01-01.)
+[profile.release.package.lilyframe_jpeg]
+opt-level = 3
+
 [profile.release.package.zune-jpeg]
 opt-level = 3
 

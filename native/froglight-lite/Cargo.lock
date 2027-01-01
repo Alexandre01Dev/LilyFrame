@@ -88,15 +88,22 @@ dependencies = [
  "image-webp",
  "libc",
  "lilyframe_compiler",
+ "lilyframe_jpeg",
  "lilyframe_svg",
  "lilyframe_truetype",
  "lilyframe_ui",
- "zune-jpeg",
 ]
 
 [[package]]
 name = "lilyframe_html"
 version = "0.0.1"
+
+[[package]]
+name = "lilyframe_jpeg"
+version = "0.0.1"
+dependencies = [
+ "zune-jpeg",
+]
 
 [[package]]
 name = "lilyframe_svg"

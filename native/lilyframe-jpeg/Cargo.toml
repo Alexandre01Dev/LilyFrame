@@ -1,0 +1,15 @@
+[package]
+name = "lilyframe_jpeg"
+version = "0.0.1"
+license = "AGPL-3.0-only"
+edition = "2024"
+publish = false
+description = "The JPEG reader of LilyFrame's photographs on the Mac: zune-jpeg behind two functions that are compiled here, for speed, whatever the program that holds them is built for."
+
+[lib]
+crate-type = ["rlib"]
+
+# Without its `neon` and `x86`, which are its unsafe code: it then forbids itself any, and reads files of the web (SPEC.md,
+# 2027-01-01).
+[dependencies]
+zune-jpeg = { version = "0.5.19", default-features = false, features = ["std"] }

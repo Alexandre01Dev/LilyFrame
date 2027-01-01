@@ -9,13 +9,11 @@
 //! fault in, goes to ImageIO as all did: one in another profile, whose colours the system turns into the screen's; one in grey,
 //! or in inks; a file cut short, which ImageIO shows as far as it goes.
 
-use std::panic::AssertUnwindSafe;
-use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
+use lilyframe_jpeg::read;
+pub(crate) use lilyframe_jpeg::read_rows;
 
 /// The most pixels of a progressive JPEG it is given: each of them is kept in six bytes more until its last scan.
 const PROGRESSIVE_PIXELS: u64 = 1 << 24;
-/// The most scans of one: an encoder makes ten.
-const SCANS: usize = 64;
 
 /// A photograph's size and pixels (RGBA, row after row, its alpha 255), as the file has them: what turns it is its caller's. None
 /// for a file the reader is not given, or finds a fault in.
@@ -26,54 +24,6 @@ pub fn open(jpeg: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     }
     let mut rgba = super::buffer((width as usize).checked_mul(height as usize)?.checked_mul(4)?, true)?;
     read(jpeg, (width, height), &mut rgba).then_some((width, height, rgba))
-}
-
-/// The same straight into memory the graphics card reads it from: blue, green, red and alpha, `height` rows in `out`, each `row`
-/// bytes after the one before. False as `read`'s.
-pub(crate) fn read_rows(jpeg: &[u8], (width, height): (u32, u32), out: &mut [u8], row: usize) -> bool {
-    use zune_jpeg::ScanlineReadStatus::{Complete, NeedMoreInput, RowsProcessed};
-    if row < width as usize * 4 || row.checked_mul(height as usize).is_none_or(|all| all > out.len()) {
-        return false;
-    }
-    std::panic::catch_unwind(AssertUnwindSafe(|| {
-        let mut reader = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(jpeg), options((width, height), ColorSpace::BGRA));
-        if reader.decode_headers().is_err() || reader.dimensions() != Some((width as usize, height as usize)) {
-            return false;
-        }
-        let (mut rows, mut at) = (reader.scanline_output(), 0);
-        while at < height as usize {
-            match rows.read_scanlines(&mut out[at * row..height as usize * row], row) {
-                Ok(RowsProcessed { rows }) if rows > 0 => at += rows,
-                Ok(RowsProcessed { .. } | NeedMoreInput | Complete) | Err(_) => return false,
-            }
-        }
-        rows.finish().is_ok()
-    }))
-    .unwrap_or(false)
-}
-
-fn options((width, height): (u32, u32), colours: ColorSpace) -> DecoderOptions {
-    // (Strict: a fault ends it. Loose, it fills what is missing with grey, which is the system's codec's to do.)
-    DecoderOptions::default()
-        .set_strict_mode(true)
-        .set_max_width(width as usize)
-        .set_max_height(height as usize)
-        .jpeg_set_max_scans(SCANS)
-        .jpeg_set_out_colorspace(colours)
-}
-
-/// A JPEG `takes` holds of read into `out`, which has four bytes for each of its pixels. False when the reader finds a fault in
-/// it, `out` then half written.
-fn read(jpeg: &[u8], (width, height): (u32, u32), out: &mut [u8]) -> bool {
-    // (A file of the web that finds a fault in the reader is an image the system's codec opens, not a page ended.)
-    std::panic::catch_unwind(AssertUnwindSafe(|| {
-        let mut reader = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(jpeg), options((width, height), ColorSpace::RGBA));
-        reader.decode_headers().is_ok()
-            && reader.dimensions() == Some((width as usize, height as usize))
-            && reader.output_buffer_size() == Some(out.len())
-            && reader.decode_into(out).is_ok()
-    }))
-    .unwrap_or(false)
 }
 
 /// The size of a JPEG the reader is given, by its segments up to its first scan; None for any other file.
