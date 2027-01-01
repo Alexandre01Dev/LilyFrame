@@ -985,7 +985,8 @@ pub struct View {
     page_bar: bool,
     pub box_geometry: Vec<(usize, Geometry, Geometry, Rect)>,
     /// The clip-path coverage textures made, the oldest first (the last 48 kept).
-    clip_textures: std::collections::VecDeque<(String, u64)>,
+    /// (Their names, the last frame that drew them, their pixels.)
+    clip_textures: std::collections::VecDeque<(String, u64, u64)>,
     /// The pictures of borders' sides cut aslant (`cut_side`), by name, with the last frame that drew each.
     cut_sides: std::cell::RefCell<std::collections::VecDeque<(String, u64)>>,
     /// Whether each node scaled more one way than the other holds a text (`squashes_a_text`), in which frame.
@@ -6794,15 +6795,23 @@ impl View {
     }
 
     /// The texture of a shape by its name, made when it is not there, and kept with the last ones and with all those this frame
-    /// or the last one drew. (The oldest of 48 was let go of whenever another came: of 60 shapes, 12 in the frame that drew them.)
+    /// or the last one drew. (The oldest of 48 was let go of whenever another came: of 60 shapes, 12 in the frame that drew them.) The last
+    /// ones, for so many pixels: a large shape is another at each step of a scroll, and the last 48 of froglet.run's were 36 MB, for as
+    /// long as its page was open.
     fn shape_texture(&mut self, host: &mut dyn Host, key: String, w: u32, h: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
         const KEPT: usize = 48;
+        const MOST_PIXELS: u64 = 1 << 20;
         let texture = host.texture(&key, w, h, make);
         let frame = self.frames;
-        let known = self.clip_textures.iter().position(|(k, _)| *k == key).and_then(|at| self.clip_textures.remove(at));
-        self.clip_textures.push_back((key, frame));
-        while known.is_none() && self.clip_textures.len() > KEPT && self.clip_textures.front().is_some_and(|&(_, drawn)| drawn + 1 < frame) {
-            if let Some((old, _)) = self.clip_textures.pop_front() {
+        let known = self.clip_textures.iter().position(|(k, ..)| *k == key).and_then(|at| self.clip_textures.remove(at));
+        self.clip_textures.push_back((key, frame, u64::from(w) * u64::from(h)));
+        if known.is_some() {
+            return texture;
+        }
+        let mut pixels: u64 = self.clip_textures.iter().map(|t| t.2).sum();
+        while (self.clip_textures.len() > KEPT || pixels > MOST_PIXELS) && self.clip_textures.front().is_some_and(|&(_, drawn, _)| drawn + 1 < frame) {
+            if let Some((old, _, size)) = self.clip_textures.pop_front() {
+                pixels -= size;
                 host.forget_texture(&old);
             }
         }
