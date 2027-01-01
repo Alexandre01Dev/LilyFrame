@@ -7,6 +7,11 @@ use super::*;
 /// A page: a list of `rows` rows of three cells `wide`, a word each, between two blocks, in a body that may be as wide as what
 /// it holds. The nodes: 0 the page, 1 the body, 2 a block, 3 the list, then a row, its cells and their words, seven each.
 fn page(rows: usize, of_content: bool) -> (UiDocument, Vec<NodeId>, u32) {
+    page_of(rows, of_content, false)
+}
+
+/// The same page, its list a flex column when `column` says so.
+fn page_of(rows: usize, of_content: bool, column: bool) -> (UiDocument, Vec<NodeId>, u32) {
     let (mut document, font) = document();
     let mut text = String::new();
     let block = |width: Length| {
@@ -17,7 +22,14 @@ fn page(rows: usize, of_content: bool) -> (UiDocument, Vec<NodeId>, u32) {
     };
     let mut body = block(if of_content { Length::MaxContent } else { Length::Auto });
     body.layout.position = crate::flex::Position::Relative;
-    let mut operations = vec![insert(None, block(Length::Points(400.0))), insert(Some(0), body), insert(Some(1), sized(50.0, 10.0)), insert(Some(1), block(Length::Auto))];
+    let mut operations = vec![insert(None, block(Length::Points(400.0))), insert(Some(0), body), insert(Some(1), sized(50.0, 10.0))];
+    let mut list = block(Length::Auto);
+    if column {
+        list.layout.display = Display::Flex;
+        list.layout.direction = crate::flex::FlexDirection::Column;
+        list.layout.row_gap = Length::Points(3.0);
+    }
+    operations.push(insert(Some(1), list));
     for row in 0..rows {
         let mut line = Style::default();
         line.rgba = 0x1000_00ff;
@@ -89,6 +101,38 @@ fn a_row_that_changes_inside_is_laid_out_alone() {
     document.display_list();
 }
 
+/// An item of a flex column too, when it is as high as before.
+#[test]
+fn an_item_of_a_column_that_changes_inside_is_laid_out_alone() {
+    let (mut document, ids, font) = page_of(200, false, true);
+    let list = ids[3];
+    document.display_list();
+    said(&mut document, ids[word_of(120, 1)], font, "ab");
+    let (count, opened) = laid_out(&document, list);
+    assert_eq!(opened, Some(1), "the list is as it was but for one row");
+    assert!(count <= 12, "{count} laid out");
+    document.display_list();
+    let below = |document: &UiDocument| document.snapshot().rects.last().unwrap().y;
+    let before = below(&document);
+    said(&mut document, ids[word_of(120, 1)], font, "ab cd ef gh ij kl mn");
+    assert_eq!(laid_out(&document, list).1, None);
+    assert!(below(&document) > before);
+    said(&mut document, ids[word_of(120, 1)], font, "ab");
+    assert_eq!((laid_out(&document, list).1, below(&document)), (None, before));
+    // An item that says how high it is, or is not stretched, has the column laid out whole.
+    for (field, change) in [
+        (fields::MIN_HEIGHT, (|style| style.layout.min_height = Length::Points(1.0)) as fn(&mut Style)),
+        (fields::ALIGN_SELF, |style| style.layout.align_self = crate::flex::Align::FlexStart),
+    ] {
+        let mut style = Style::default();
+        change(&mut style);
+        apply(&mut document, &[patch(ids[4 + 7 * 60], field, style)], "");
+        said(&mut document, ids[word_of(60, 1)], font, "xy");
+        assert_eq!(laid_out(&document, list).1, None);
+        document.display_list();
+    }
+}
+
 /// In a box as wide as what it holds, words may widen it though their row's box is as it was.
 #[test]
 fn a_list_as_wide_as_its_rows_follows_them() {
@@ -129,10 +173,19 @@ fn a_refused_batch_gives_the_rows_back() {
 /// Words, colours, sizes, turns, rows in and out, one or a few a batch.
 #[test]
 fn seeded_changes_of_a_few_rows_are_as_laid_out_anew() {
+    seeded_changes(false);
+}
+
+#[test]
+fn seeded_changes_of_a_few_items_of_a_column_are_as_laid_out_anew() {
+    seeded_changes(true);
+}
+
+fn seeded_changes(column: bool) {
     let mut opened = 0;
     for seed in 1..=12 {
         let mut random = Seeded(seed * 977);
-        let (mut document, ids, font) = page(30, seed % 3 == 0);
+        let (mut document, ids, font) = page_of(30, seed % 3 == 0, column);
         let mut rows: Vec<usize> = (0..30).collect();
         for step in 0..60 {
             let mut text = String::new();
@@ -141,7 +194,7 @@ fn seeded_changes_of_a_few_rows_are_as_laid_out_anew() {
                 let row = rows[random.next(0, rows.len() as u64) as usize];
                 let word = word_of(row, random.next(0, 3) as usize);
                 let mut style = Style::default();
-                operations.push(match random.next(0, 12) {
+                operations.push(match random.next(0, if column { 15 } else { 12 }) {
                     0..=5 => {
                         let words = "ab cd ef gh ij kl mn"[..random.next(1, 20) as usize].trim();
                         patch(ids[word], fields::CONTENT, text_leaf(Style::default(), font, &mut text, words))
@@ -166,6 +219,19 @@ fn seeded_changes_of_a_few_rows_are_as_laid_out_anew() {
                         style.layout.position = [crate::flex::Position::Static, crate::flex::Position::Relative, crate::flex::Position::Absolute][random.next(0, 3) as usize];
                         patch(ids[word - 1], fields::POSITION, style)
                     }
+                    12 => {
+                        style.layout.grow = random.next(0, 3) as f64;
+                        patch(ids[4 + row * 7], fields::GROW, style)
+                    }
+                    13 => {
+                        style.layout.min_height = [Length::Auto, Length::Points(random.next(0, 40) as f64)][random.next(0, 2) as usize];
+                        patch(ids[4 + row * 7], fields::MIN_HEIGHT, style)
+                    }
+                    14 => {
+                        use crate::flex::Align;
+                        style.layout.align_self = [Align::Auto, Align::Stretch, Align::FlexEnd, Align::Baseline][random.next(0, 4) as usize];
+                        patch(ids[4 + row * 7], fields::ALIGN_SELF, style)
+                    }
                     _ => {
                         style.layout.display = [Display::Block, Display::Flex, Display::None][random.next(0, 3) as usize];
                         patch(ids[word - 1], fields::DISPLAY, style)
@@ -181,5 +247,5 @@ fn seeded_changes_of_a_few_rows_are_as_laid_out_anew() {
             document.display_list();
         }
     }
-    assert!(opened > 150, "{opened} rows laid out alone");
+    assert!(opened > if column { 60 } else { 150 }, "{opened} rows laid out alone");
 }

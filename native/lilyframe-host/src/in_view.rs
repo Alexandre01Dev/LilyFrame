@@ -38,7 +38,9 @@ impl View {
         self.snapping.at_once = true;
         // (A field of one line that takes the focus shows whole; its lines are measured for a caret alone.)
         let caret = if seen != Seen::Focused || self.fields.get(&n).is_some_and(|f| f.multiline()) {
-            self.measure_current_lines();
+            if self.doc.refresh_paint().is_ok() {
+                self.measure_edited(Some(n));
+            }
             self.caret_place(n)
         } else {
             None

@@ -300,7 +300,21 @@ impl EdgeLengths {
     /// Margins, padding or borders: each edge's points, or its percentage of `width`; without a width, a percentage is 0
     /// and a `calc()` its length, as Chromium resolves them against 0 (`MinimumValueForLength`; Edge 158, WPT css-sizing
     /// `calc-margins-*`: `margin-left: calc(10% + 100px)` adds 100 to a min-content width).
+    #[inline]
     pub(crate) fn resolve(&self, width: Option<f64>) -> Edges {
+        // (Most boxes have none.)
+        if self.are_zero() { Edges::default() } else { self.resolve_each(width) }
+    }
+
+    /// Whether each edge is a length of 0.
+    #[inline]
+    fn are_zero(&self) -> bool {
+        let zero = |length: &Length| matches!(length, Length::Points(value) if *value == 0.0);
+        zero(&self.left) && zero(&self.top) && zero(&self.right) && zero(&self.bottom)
+    }
+
+    #[inline(never)]
+    fn resolve_each(&self, width: Option<f64>) -> Edges {
         let edge = |length: Length| length.resolve(width).or_else(|| length.resolve(Some(0.0))).unwrap_or(0.0);
         Edges {
             left: edge(self.left),

@@ -2237,6 +2237,18 @@ struct Cursor<'s, S: Source> {
     letter: Option<char>,
     /// It is on the run's first line, which has a style of its own (`Source::first_line`).
     first: bool,
+    /// How the last inline box asked about wraps its lines, by the first of its texts (`wrap_in`): asked at each atomic
+    /// inline and each end edge, and always the same.
+    wrapping: std::cell::Cell<Option<(Option<u32>, Wrapping)>>,
+}
+
+/// What the first texts of an inline box say of how its lines wrap.
+#[derive(Clone, Copy, Debug)]
+enum Wrapping {
+    /// It has a text: whether it wraps, and how.
+    Told(Option<(text::TextWrap, bool)>),
+    /// No text among its first children.
+    Untold,
 }
 
 /// Where the last room of `text-autospace` in the paragraph is: nowhere yet, in or before the text being read, or before.
@@ -2368,6 +2380,7 @@ impl<S: Source> Clone for Cursor<'_, S> {
             given: self.given,
             letter: self.letter,
             first: self.first,
+            wrapping: self.wrapping.clone(),
         }
     }
 }
@@ -2408,6 +2421,7 @@ impl<'s, S: Source> Cursor<'s, S> {
             given: 0,
             letter: None,
             first: false,
+            wrapping: std::cell::Cell::new(None),
         }
     }
 
@@ -2606,10 +2620,28 @@ impl<'s, S: Source> Cursor<'s, S> {
 
     /// How the inline box `parent` wraps its lines, when it does.
     fn wrap_in(&self, parent: Option<u32>) -> Option<(text::TextWrap, bool)> {
-        const LOOK: usize = 16;
         if self.source.unwrapped(parent.unwrap_or(self.run.container)) {
             return None;
         }
+        let told = match self.wrapping.get() {
+            Some((asked, told)) if asked == parent => told,
+            _ => {
+                let told = self.first_wrapping(parent);
+                self.wrapping.set(Some((parent, told)));
+                told
+            }
+        };
+        match told {
+            Wrapping::Told(wrap) => wrap,
+            // (As the last text read has it: how words break is inherited.)
+            Wrapping::Untold => Some((self.reading.as_ref().map_or_else(text::TextWrap::default, |reading| reading.style.wrap), false)),
+        }
+    }
+
+    /// What the first text among the first children of the inline box `parent` says of how its lines wrap.
+    #[inline(never)]
+    fn first_wrapping(&self, parent: Option<u32>) -> Wrapping {
+        const LOOK: usize = 16;
         let mut sibling = match parent {
             Some(parent) => self.source.first_child(parent),
             None => Some(self.run.first),
@@ -2619,12 +2651,11 @@ impl<'s, S: Source> Cursor<'s, S> {
                 break;
             };
             if let Item::Text { style, .. } = self.source.item(at) {
-                return style.white_space.wraps().then(|| wrapping(style));
+                return Wrapping::Told(style.white_space.wraps().then(|| wrapping(style)));
             }
             sibling = self.source.next_sibling(at);
         }
-        // (As the last text read has it: how words break is inherited.)
-        Some((self.reading.as_ref().map_or_else(text::TextWrap::default, |reading| reading.style.wrap), false))
+        Wrapping::Untold
     }
 
     /// After the end edge of `node`: what does not wrap in it may be broken after when what is around it wraps (Blink's

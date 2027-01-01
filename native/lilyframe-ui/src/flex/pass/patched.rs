@@ -3,7 +3,8 @@
 //! layouts a batch forgets because of what is in their box alone are noted (`Workspace::forget_inside`). A block laid out
 //! again with the key of one of these lays out the children that changed, each as its layout before was asked for; when
 //! each comes out as it was from outside (its size, its margins, its baselines), the block's layout is the one before, but
-//! for what these children hold.
+//! for what these children hold. So does a flex column as high as what it holds, whose items it stretches: it shares out no
+//! room, and an item is as high as its content is at that width (`flex_column`, `patch`).
 
 use super::*;
 
@@ -148,7 +149,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // (A width that its content gives follows what its children ask for, not the boxes they get.)
         let given_width = present & 1 << 2 != 0 || matches!(style.width, Length::Points(_) | Length::Percent(_));
         let of_content = [style.width, style.min_width, style.max_width, style.height, style.min_height, style.max_height].iter().any(|length| length.is_keyword());
-        if !matches!(style.display, Display::Block | Display::FlowRoot) || !given_width || of_content || style.aspect_ratio.is_some() {
+        let column = flex_column(&style, present) && !self.ws.tells(node);
+        if !(matches!(style.display, Display::Block | Display::FlowRoot) || column) || !given_width || of_content || style.aspect_ratio.is_some() {
             return Ok(None);
         }
         let Some(entry) = self.entry_of(head, |entry| entry.key == bits && entry.present == present) else {
@@ -159,6 +161,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         if before.child_count < FROM {
             return Ok(None);
         }
+        // (The width its items are laid out in, as `flex` has it.)
+        let column = column.then(|| (before.width - (before.padding.horizontal() + style.border.horizontal())).max(0.0));
         let from = self.ws.patches.changed.len();
         for at in 0..self.ws.patches.forgotten.len() {
             let own = self.ws.patches.forgotten[at];
@@ -175,7 +179,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let child = self.ws.patches.changed[at];
             // (A list written over in part is that of a layout nobody takes up any more, or has back: `take_back`.)
             let (shared, fallbacks, rooms_above) = (self.shared, self.fallbacks, self.rooms_above);
-            let same = self.patch(before, child, depth);
+            let same = self.patch(before, child, depth, column);
             self.shared = shared;
             if !same? || self.fallbacks != fallbacks || self.rooms_above != rooms_above {
                 self.rooms_above = rooms_above;
@@ -210,8 +214,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 
     /// Lays out `child`, one of those of `before`, as its layout there was asked for, and puts what it holds now in its
-    /// place; false when it is another box from outside, or may be.
-    fn patch(&mut self, before: BoxRecord, child: u32, depth: usize) -> Result<bool, PassError> {
+    /// place; false when it is another box from outside, or may be. `column`: in a flex column, the width inside it.
+    fn patch(&mut self, before: BoxRecord, child: u32, depth: usize, column: Option<f64>) -> Result<bool, PassError> {
         let style = self.own_style(child);
         if !matches!(style.display, Display::Block | Display::FlowRoot | Display::Flex | Display::Grid)
             || style.inline
@@ -242,9 +246,26 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         if present & (1 << 6 | ROOT) != 0 || self.ws.records[was as usize].flags & AWAY != 0 || self.holds_floats(child, depth + 1) {
             return Ok(false);
         }
+        let (floats, flexed) = (self.ws.exclusions.len(), self.flexed);
+        if let Some(width) = column {
+            // An item: as high as before when nothing says it how high to be (what the column has of it: `flex`).
+            let style = self.own_style(child);
+            let automatic = [style.width, style.basis, style.height, style.min_height, style.max_height].iter().all(|length| length.is_auto());
+            if !automatic || style.aspect_ratio.is_some() || present & 1 << 2 == 0 || self.multicol_of(child).is_some() {
+                return Ok(false);
+            }
+            self.shared = None;
+            let natural = self.compute(child, depth + 1, Some(width), None, given(2), None, None, None, false, false)?;
+            let natural = self.ws.records[natural as usize].height;
+            let least = self.minimum_main(child, depth + 1, false, Some(width), None, given(2))?;
+            if natural.max(least).to_bits() != placed.height.to_bits() {
+                self.ws.exclusions.truncate(floats);
+                return Ok(false);
+            }
+            self.flexed = child;
+        }
         // (In its container's formatting context, as `block` has it, where no float is.)
-        let floats = self.ws.exclusions.len();
-        if self.own_style(child).display == Display::Block && !self.avoids_floats(child) {
+        else if self.own_style(child).display == Display::Block && !self.avoids_floats(child) {
             self.shared = Some((child, FloatSpace { base: floats, x: 0.0, y: 0.0 }, None));
         }
         let is = self.compute(
@@ -259,6 +280,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             present & COLLAPSE != 0,
             present & INDEFINITE_HEIGHT != 0,
         );
+        self.flexed = flexed;
         self.ws.exclusions.truncate(floats);
         let is = self.ws.records[is? as usize];
         if !self.same_outside(&self.ws.records[was as usize], &is) {
@@ -284,4 +306,17 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             && collapse(a) == collapse(b)
             && (a.flags, a.columns, a.marks) == (b.flags, b.columns, b.marks)
     }
+}
+
+/// Whether a box of this style is a column of flex items as high as what it holds, whatever is around it, on one line
+/// without a scroll bar: `present` says what its layout was given (a height, `Pass::layout_key`).
+fn flex_column(style: &Style, present: u16) -> bool {
+    style.display == Display::Flex
+        && !is_row(style)
+        && style.wrap == FlexWrap::NoWrap
+        && present & 1 << 3 == 0
+        && [style.height, style.min_height, style.max_height].iter().all(|length| length.is_auto())
+        && style.margin_trim == 0
+        && style.overflow == Overflow::Visible
+        && style.overflow_y() == Overflow::Visible
 }

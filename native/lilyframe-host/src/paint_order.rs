@@ -145,6 +145,8 @@ struct Place {
     real_parent: u32,
     /// The context a hoisted fixed box is painted from (`hoist_host_of`); `NONE` for the root.
     hoist_host: u32,
+    /// Whether a fixed box is painted from it.
+    hosts: bool,
     seen: u32,
     /// How many transformations it pushes in the commands planned: more than one for a box the columns cut, drawn part
     /// after part (`parts`).
@@ -163,6 +165,7 @@ const NO_PLACE: Place = Place {
     real_self_or_parent: NONE,
     real_parent: NONE,
     hoist_host: NONE,
+    hosts: false,
     seen: 0,
     turns: 0,
     pos: false,
@@ -457,9 +460,14 @@ fn place_nodes(page: &Page, core_transformed: &HashMap<usize, bool>, tables: &mu
             place.tin = timer;
             if n != root && page.nodes[n].fixed && !has_trans_anc {
                 place.hoisted = true;
-                place.hoist_host = at_node(hoist_host_of(page, n, ip, rp));
+                let host = hoist_host_of(page, n, ip, rp);
+                place.hoist_host = at_node(host);
                 tables.hoisted_list.push(n);
+                if let Some(host) = host {
+                    places[host].hosts = true;
+                }
             }
+            let place = &mut places[n];
             place.interesting_parent = at_node(ip);
             place.interesting_self_or_parent = if place.pos || place.hoisted { n as u32 } else { at_node(ip) };
             place.real_parent = at_node(rp);
@@ -503,7 +511,8 @@ fn context(
     let mut deferred: Vec<(usize, Vec<usize>)> = Vec::new();
     // The fixed boxes hoisted to this context (`hoist_host`), with no clip around them: the root's, and those of a
     // positioned box they are in, among its positioned boxes in tree order.
-    {
+    // (Each fixed box is a context too: thousands of them each looked at all of them.)
+    if ctx == page.root() || tables.places[ctx].hosts {
         let host = if ctx == page.root() { None } else { Some(ctx) };
         for idx in 0..tables.hoisted_list.len() {
             let h = tables.hoisted_list[idx];
