@@ -33,6 +33,11 @@ that ask nothing of anybody are in the commits. Newest first.
   *Do:* call it, and quit when it says `false`, if two copies of yours are not meant to share a profile. An application that never
   calls it is as before: nothing keeps a second copy from its profile.
 - **`app.relaunch()` starts the application again, once this one has ended.** It started a bare Node on its folder, at once.
+- **What servers let it keep is kept.** A session that keeps its data has an HTTP cache without asking, as Electron's: in its folder of the
+  application's user data (`http-cache`), 200 MB at most, 64 when the disk is nearly full. Nothing is kept of a session in memory. A file whose
+  server says nothing of how long it is good for may come from there, as in Chromium.
+  *Do:* nothing, unless a page of yours counted on each request reaching its server: answer `Cache-Control: no-store`, or call
+  `session.setHttpCache(null)`, or start with `--disable-http-cache`.
 - **Not there yet, and silent:** `session.setCertificateVerifyProc` and `session.setProxy` are accepted and do nothing.
   *Do:* do not count on them.
 

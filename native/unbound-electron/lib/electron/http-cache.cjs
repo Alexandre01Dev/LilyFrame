@@ -2,9 +2,10 @@
 /**
  * A session's HTTP cache (`session.setHttpCache`; Electron's sessions have Chromium's): what servers let a browser keep
  * of their answers, kept on disk and used again without the network, or after asking the server whether it changed
- * (RFC 9111, as a private cache). Off until it is set.
+ * (RFC 9111, as a private cache). On for a session that keeps its data, as Electron's, in its folder; never for one in memory. Chromium's switches are read:
+ * `--disable-http-cache`, `--disk-cache-size`.
  *
- *   session.setHttpCache({ folder, maxBytes })   on, in `folder`, 200 MB at most
+ *   session.setHttpCache({ folder, maxBytes })   in `folder`, 200 MB at most
  *   session.setHttpCache(null)                   off: nothing read, nothing written
  *   await session.clearCache()                   what is kept removed, whether it is on or not
  *   await session.getCacheSize()                 the bytes kept
@@ -95,21 +96,41 @@ function lifetime(status, headers, asked, came) {
 }
 
 class HttpCache {
-  /** `defaultFolder()`: where the session keeps its answers when it is not told, null for one that keeps nothing. */
-  constructor(defaultFolder) {
+  /** `defaultFolder()`: where the session keeps its answers when it is not told, null for one that keeps nothing. `usual()`: how it is before `set`, asked
+   *  once something is to be sent (an application names its folder and its switches before); null for off. */
+  constructor(defaultFolder, usual = () => null) {
     this._default = defaultFolder;
+    this._usual = usual;
     this._on = null;
     this._folder = null;
     this._kept = new Map(); // name -> { size, used, touched }, the least recently used first
     this._total = 0;
     this._ready = null;
     this._asking = new Set(); // the names asked of the server while their stale answer is used
+    this._begun = false; // whether `usual` was asked
     this._writes = new Set();
     this._writing = new Map(); // name -> the write of it under way: who asks for it again waits for that
     this._count = 0;
   }
 
+  /** Whether it was told what to keep, and did not say nothing. */
+  get asked() {
+    return this._usual === null && !!this._on;
+  }
+
+  /** As it is before anybody says anything. */
+  _begin() {
+    if (this._usual === null) return;
+    const options = this._usual();
+    if (options) this._turn(options);
+    this._begun = true;
+  }
+
   set(options) {
+    this._usual = null;
+    this._turn(options);
+  }
+  _turn(options) {
     this._on = null;
     this._ready = null;
     this._kept.clear();
@@ -166,12 +187,18 @@ class HttpCache {
     const method = String(init.method || 'GET').toUpperCase();
     const { cache, ...rest } = init;
     const plain = { ...rest, cache: cache === 'validate' || cache === 'no-cache' ? 'validate' : ['bypass', 'reload', 'no-store'].includes(cache) ? 'bypass' : null };
+    if (!this._begun) this._begin();
     // (`stream`: the main process's own request, never kept; a page's says so, `stream` 'page', and is.)
     if (!this._on || (init.stream && init.stream !== 'page')) return send(url, plain);
     if (method !== 'GET') {
       const answer = await send(url, plain);
       // (What it may have changed is no longer known: RFC 9111's 4.4.)
-      if (!SAFE.has(method) && answer.status >= 200 && answer.status < 400) await this._forget(this._name(site, url));
+      // (Once it is kept, if that is under way: forgotten before, it was kept after, and given in place of what had changed.)
+      if (!SAFE.has(method) && answer.status >= 200 && answer.status < 400) {
+        const name = this._name(site, url);
+        await this._writing.get(name);
+        await this._forget(name);
+      }
       return answer;
     }
     const asks = small(init.headers);
@@ -389,6 +416,7 @@ class HttpCache {
     await Promise.all(names.filter((n) => FILE.test(n)).map((n) => fs.promises.rm(path.join(folder, n), { force: true })));
   }
   async size() {
+    if (!this._begun) this._begin();
     if (!this._on || !(await this._open())) return 0;
     await this.settled();
     return this._total;

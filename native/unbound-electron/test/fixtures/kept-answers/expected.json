@@ -1,0 +1,557 @@
+{
+ "read": {
+  "fresh": [
+   "200 time 1",
+   "200 time 1",
+   "200 time 1"
+  ],
+  "private": [
+   "200 time 1",
+   "200 time 1",
+   "200 time 1"
+  ],
+  "public": [
+   "200 time 1",
+   "200 time 1",
+   "200 time 1"
+  ],
+  "immutable": [
+   "200 time 1",
+   "200 time 1",
+   "200 time 1"
+  ],
+  "no-store": [
+   "200 time 1",
+   "200 time 2",
+   "200 time 3"
+  ],
+  "no-cache": [
+   "200 time 1",
+   "200 time 1",
+   "200 time 1"
+  ],
+  "no-cache without a tag": [
+   "200 time 1",
+   "200 time 2",
+   "200 time 3"
+  ],
+  "pragma": [
+   "200 time 1",
+   "200 time 1",
+   "200 time 1"
+  ],
+  "stale, a tag": [
+   "200 time 1",
+   "200 time 1",
+   "200 time 1"
+  ],
+  "stale, a date": [
+   "200 time 1",
+   "200 time 1",
+   "200 time 1"
+  ],
+  "stale, nothing": [
+   "200 time 1",
+   "200 time 2",
+   "200 time 3"
+  ],
+  "must-revalidate": [
+   "200 time 1",
+   "200 time 1",
+   "200 time 1"
+  ],
+  "nothing said": [
+   "200 time 1",
+   "200 time 2",
+   "200 time 3"
+  ],
+  "a tag alone": [
+   "200 time 1",
+   "200 time 1",
+   "200 time 1"
+  ],
+  "a date alone": [
+   "200 time 1",
+   "200 time 1",
+   "200 time 1"
+  ],
+  "expires": [
+   "200 time 1",
+   "200 time 1",
+   "200 time 1"
+  ],
+  "expires past": [
+   "200 time 1",
+   "200 time 1",
+   "200 time 1"
+  ],
+  "expires 0": [
+   "200 time 1",
+   "200 time 2",
+   "200 time 3"
+  ],
+  "vary, the same": [
+   "200 time 1",
+   "200 time 1",
+   "200 time 1"
+  ],
+  "vary, another": [
+   "200 time 1",
+   "200 time 2",
+   "200 time 3"
+  ],
+  "vary *": [
+   "200 time 1",
+   "200 time 2",
+   "200 time 3"
+  ],
+  "cookie": [
+   "200 time 1",
+   "200 time 1",
+   "200 time 1"
+  ],
+  "a 404": [
+   "404 time 1",
+   "404 time 1",
+   "404 time 1"
+  ],
+  "a 500": [
+   "500 time 1",
+   "500 time 1",
+   "500 time 1"
+  ],
+  "a 301": [
+   "200 time 1",
+   "200 time 1",
+   "200 time 1"
+  ],
+  "a 302": [
+   "200 time 1",
+   "200 time 1",
+   "200 time 1"
+  ],
+  "a 302 to keep": [
+   "200 time 1",
+   "200 time 1",
+   "200 time 1"
+  ],
+  "stale while asked": [
+   "200 time 1",
+   "200 time 1",
+   "200 time 1"
+  ],
+  "an age past": [
+   "200 time 1",
+   "200 time 2",
+   "200 time 3"
+  ],
+  "s-maxage": [
+   "200 time 1",
+   "200 time 2",
+   "200 time 3"
+  ],
+  "= a post between": [
+   "200 time 1",
+   "200 time 2",
+   "200 time 3"
+  ],
+  "= a put between": [
+   "200 time 1",
+   "200 time 2",
+   "200 time 3"
+  ],
+  "= a head between": [
+   "200 time 1",
+   "200 ",
+   "200 time 1"
+  ],
+  "= a part between": [
+   "200 time 1",
+   "206 ti",
+   "200 time 1"
+  ],
+  "= a part first": [
+   "206 ti",
+   "200 time 2",
+   "200 time 2"
+  ],
+  "= with authorization": [
+   "200 time 1",
+   "200 time 1",
+   "200 time 1"
+  ],
+  "= without cookies": [
+   "200 time 1",
+   "200 time 1",
+   "200 time 1"
+  ],
+  "= asked no-store": [
+   "200 time 1",
+   "200 time 2",
+   "200 time 1"
+  ],
+  "= asked reload": [
+   "200 time 1",
+   "200 time 2",
+   "200 time 2"
+  ],
+  "= asked no-cache": [
+   "200 time 1",
+   "200 time 2",
+   "200 time 2"
+  ],
+  "= asked force-cache": [
+   "200 time 1",
+   "200 time 1",
+   "200 time 1"
+  ],
+  "= asked only-if-cached": [
+   "200 time 1",
+   "200 time 1",
+   "200 time 1"
+  ],
+  "= asked only-if-cached, none kept": [
+   "TypeError",
+   "200 time 1",
+   "200 time 1"
+  ],
+  "= another query": [
+   "200 time 1",
+   "200 time 1",
+   "200 time 1"
+  ],
+  "= elements": [
+   2
+  ]
+ },
+ "came": {
+  "f/fresh": [
+   "GET"
+  ],
+  "f/private": [
+   "GET"
+  ],
+  "f/public": [
+   "GET"
+  ],
+  "f/immutable": [
+   "GET"
+  ],
+  "f/no-store": [
+   "GET",
+   "GET",
+   "GET"
+  ],
+  "f/no-cache": [
+   "GET",
+   "GET \"n\"",
+   "GET \"n\""
+  ],
+  "f/no-cache without a tag": [
+   "GET",
+   "GET",
+   "GET"
+  ],
+  "f/pragma": [
+   "GET",
+   "GET \"p\"",
+   "GET \"p\""
+  ],
+  "f/stale, a tag": [
+   "GET",
+   "GET \"s\"",
+   "GET \"s\""
+  ],
+  "f/stale, a date": [
+   "GET",
+   "GET Thu, 01 Jan 2015 00:00:00 GMT",
+   "GET Thu, 01 Jan 2015 00:00:00 GMT"
+  ],
+  "f/stale, nothing": [
+   "GET",
+   "GET",
+   "GET"
+  ],
+  "f/must-revalidate": [
+   "GET"
+  ],
+  "f/nothing said": [
+   "GET",
+   "GET",
+   "GET"
+  ],
+  "f/a tag alone": [
+   "GET",
+   "GET \"a\"",
+   "GET \"a\""
+  ],
+  "f/a date alone": [
+   "GET"
+  ],
+  "f/expires": [
+   "GET"
+  ],
+  "f/expires past": [
+   "GET",
+   "GET \"e\"",
+   "GET \"e\""
+  ],
+  "f/expires 0": [
+   "GET",
+   "GET",
+   "GET"
+  ],
+  "f/vary, the same": [
+   "GET"
+  ],
+  "f/vary, another": [
+   "GET",
+   "GET",
+   "GET"
+  ],
+  "f/vary *": [
+   "GET",
+   "GET",
+   "GET"
+  ],
+  "f/cookie": [
+   "GET"
+  ],
+  "f/a 404": [
+   "GET"
+  ],
+  "f/a 500": [
+   "GET"
+  ],
+  "f/a 301": [
+   "GET"
+  ],
+  "f/a 302": [
+   "GET",
+   "GET",
+   "GET"
+  ],
+  "f/a 302 to keep": [
+   "GET"
+  ],
+  "f/stale while asked": [
+   "GET",
+   "GET \"w\"",
+   "GET \"w\""
+  ],
+  "f/an age past": [
+   "GET",
+   "GET",
+   "GET"
+  ],
+  "f/s-maxage": [
+   "GET",
+   "GET",
+   "GET"
+  ],
+  "m/a post between": [
+   "GET",
+   "POST",
+   "GET"
+  ],
+  "m/a put between": [
+   "GET",
+   "PUT",
+   "GET"
+  ],
+  "m/a head between": [
+   "GET"
+  ],
+  "m/a part between": [
+   "GET"
+  ],
+  "m/a part first": [
+   "GET bytes=0-1",
+   "GET"
+  ],
+  "m/with authorization": [
+   "GET"
+  ],
+  "m/without cookies": [
+   "GET"
+  ],
+  "m/asked no-store": [
+   "GET",
+   "GET no-cache"
+  ],
+  "m/asked reload": [
+   "GET",
+   "GET no-cache"
+  ],
+  "m/asked no-cache": [
+   "GET",
+   "GET max-age=0"
+  ],
+  "m/asked force-cache": [
+   "GET"
+  ],
+  "m/asked only-if-cached": [
+   "GET"
+  ],
+  "m/asked only-if-cached, none kept": [
+   "GET"
+  ],
+  "m/another query": [
+   "GET",
+   "GET"
+  ],
+  "e/a.js": [
+   "GET"
+  ],
+  "e/a.css": [
+   "GET"
+  ],
+  "e/a.svg": [
+   "GET"
+  ]
+ },
+ "another window": [
+  3,
+  {
+   "f/fresh": [],
+   "f/private": [],
+   "f/public": [],
+   "f/immutable": [],
+   "f/no-store": [
+    "GET"
+   ],
+   "f/no-cache": [],
+   "f/no-cache without a tag": [],
+   "f/pragma": [],
+   "f/stale, a tag": [
+    "GET \"s\""
+   ],
+   "f/stale, a date": [],
+   "f/stale, nothing": [],
+   "f/must-revalidate": [],
+   "f/nothing said": [],
+   "f/a tag alone": [],
+   "f/a date alone": [],
+   "f/expires": [],
+   "f/expires past": [],
+   "f/expires 0": [],
+   "f/vary, the same": [],
+   "f/vary, another": [],
+   "f/vary *": [],
+   "f/cookie": [],
+   "f/a 404": [],
+   "f/a 500": [],
+   "f/a 301": [],
+   "f/a 302": [],
+   "f/a 302 to keep": [],
+   "f/stale while asked": [],
+   "f/an age past": [],
+   "f/s-maxage": []
+  }
+ ],
+ "the page again": [
+  3,
+  {
+   "f/fresh": [],
+   "f/private": [],
+   "f/public": [],
+   "f/immutable": [],
+   "f/no-store": [
+    "GET"
+   ],
+   "f/no-cache": [],
+   "f/no-cache without a tag": [],
+   "f/pragma": [],
+   "f/stale, a tag": [
+    "GET \"s\""
+   ],
+   "f/stale, a date": [],
+   "f/stale, nothing": [],
+   "f/must-revalidate": [],
+   "f/nothing said": [],
+   "f/a tag alone": [],
+   "f/a date alone": [],
+   "f/expires": [],
+   "f/expires past": [],
+   "f/expires 0": [],
+   "f/vary, the same": [],
+   "f/vary, another": [],
+   "f/vary *": [],
+   "f/cookie": [],
+   "f/a 404": [],
+   "f/a 500": [],
+   "f/a 301": [],
+   "f/a 302": [],
+   "f/a 302 to keep": [],
+   "f/stale while asked": [],
+   "f/an age past": [],
+   "f/s-maxage": []
+  }
+ ],
+ "a page in quirks mode, and one in it": {
+  "q/fresh": [
+   "GET picture",
+   "GET script",
+   "GET sheet"
+  ],
+  "q/no-store": [
+   "GET picture",
+   "GET picture",
+   "GET script",
+   "GET script",
+   "GET sheet",
+   "GET sheet"
+  ],
+  "q/pragma": [
+   "GET picture",
+   "GET picture \"p\"",
+   "GET script",
+   "GET script \"p\"",
+   "GET sheet",
+   "GET sheet \"p\""
+  ]
+ },
+ "size": true,
+ "once it is cleared": [
+  3,
+  {
+   "f/fresh": [
+    "GET"
+   ],
+   "f/private": [],
+   "f/public": [],
+   "f/immutable": [],
+   "f/no-store": [
+    "GET"
+   ],
+   "f/no-cache": [],
+   "f/no-cache without a tag": [],
+   "f/pragma": [],
+   "f/stale, a tag": [
+    "GET"
+   ],
+   "f/stale, a date": [],
+   "f/stale, nothing": [],
+   "f/must-revalidate": [],
+   "f/nothing said": [],
+   "f/a tag alone": [],
+   "f/a date alone": [],
+   "f/expires": [],
+   "f/expires past": [],
+   "f/expires 0": [],
+   "f/vary, the same": [],
+   "f/vary, another": [],
+   "f/vary *": [],
+   "f/cookie": [],
+   "f/a 404": [],
+   "f/a 500": [],
+   "f/a 301": [],
+   "f/a 302": [],
+   "f/a 302 to keep": [],
+   "f/stale while asked": [],
+   "f/an age past": [],
+   "f/s-maxage": []
+  },
+  true
+ ]
+}

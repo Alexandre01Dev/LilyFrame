@@ -899,8 +899,8 @@ main process is the page's network, as Chromium's network service is a renderer'
     `Cache-Control: max-age=0`; `reloadIgnoringCache()` sends `Pragma: no-cache` and `Cache-Control: no-cache`
     (`navigation_request.cc`'s `CalculateCacheLoadFlags`, `http_network_transaction.cc`). The page's reload has the page
     as its initiator and its referrer, as Blink's (`local_frame.cc`); the app's reload repeats the navigation's own;
-  - what the servers' answers let a browser keep is kept, once the app asks for it (`session.setHttpCache({ folder,
-    maxBytes })`, `null` to stop; not Electron's: its own cache is always on). `http-cache.cjs` follows RFC 9111 as a
+  - what the servers' answers let a browser keep is kept, for a session that keeps its data, without the app asking (`session.setHttpCache({ folder,
+    maxBytes })` says where and how much, `null` stops it: not Electron's; `--disable-http-cache` and `--disk-cache-size` are). `http-cache.cjs` follows RFC 9111 as a
     private cache: `Cache-Control`, `Expires`, a tenth of the time since `Last-Modified`, `ETag` and
     `If-Modified-Since` asked again and their 304, `Vary` (the values hashed), `stale-while-revalidate`; one copy per
     page's site, as Chromium partitions its own. Files of mode 0600 in a 0700 folder, 200 MB at most, the least

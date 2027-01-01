@@ -601,6 +601,14 @@ class WebRequest {
 
 const sessions = new Map();
 
+/** A session's HTTP cache until the application says something of it: Chromium's switches. */
+function usualCache() {
+  const { commandLine } = lazy.app;
+  if (commandLine.hasSwitch('disable-http-cache')) return null;
+  const most = Number(commandLine.getSwitchValue('disk-cache-size'));
+  return most > 0 ? { maxBytes: most } : {};
+}
+
 /** Where a persistent session keeps `name` (its cookies, its pages' localStorage; null for an in-memory one): in its
  *  folder of the app's user data. */
 function sessionFile(partition, name) {
@@ -628,8 +636,8 @@ class Session extends EventEmitter {
     this._localStorage = new DomStorage(() => sessionFile(partition, 'unbound-local-storage'));
     // (What its pages' compilations leave for their next load, when it is asked for: lib/electron/compile-cache.cjs.)
     this._compiled = new CompileCache(() => sessionFile(partition, 'compiled'));
-    // (What servers let it keep of their answers, when it is asked for: lib/electron/http-cache.cjs.)
-    this._http = new HttpCache(() => sessionFile(partition, 'http-cache'));
+    // (What servers let it keep of their answers: lib/electron/http-cache.cjs.)
+    this._http = new HttpCache(() => sessionFile(partition, 'http-cache'), usualCache);
     this._preflights = new PreflightCache();
     this.serviceWorkers = Object.assign(new EventEmitter(), { getAllRunning: () => ({}), getFromVersionID: () => null });
     this.extensions = Object.assign(new EventEmitter(), { getAllExtensions: () => [], loadExtension: () => Promise.reject(new Error('unbound-electron: no extensions')), removeExtension() {}, getExtension: () => null });
@@ -710,7 +718,7 @@ class Session extends EventEmitter {
   resolveHost(host) {
     return require('node:dns').promises.lookup(host, { all: true }).then((list) => ({ endpoints: list.map((a) => ({ address: a.address, family: a.family === 6 ? 'ipv6' : 'ipv4' })) }));
   }
-  /** unbound-electron's own (http-cache.cjs): `{ folder, maxBytes }`, or null for none. */
+  /** unbound-electron's own (http-cache.cjs): `{ folder, maxBytes }` for its HTTP cache, or null for none. On in the session's own folder otherwise. */
   setHttpCache(options) {
     this._http.set(options);
     this._refusesCache = !options;
@@ -720,7 +728,7 @@ class Session extends EventEmitter {
     return this._http.clear();
   }
   /** (Of what it may clear, the pages' localStorage: of `options.origin` only when it is given, unless `options.storages`
-   *  leaves it out.) */
+   *  leaves it out. What servers let it keep is `clearCache`'s to empty, as in Electron.) */
   clearStorageData(options) {
     const { origin, storages } = options || {};
     if (!Array.isArray(storages) || !storages.length || storages.includes('localstorage')) {
@@ -748,7 +756,7 @@ class Session extends EventEmitter {
     return this.isPersistent() && !this._refusesCache && this._saysRestFiles !== false;
   }
   get _restFiles() {
-    return this._saysRestFiles ?? (this.isPersistent() && !!this._http._on);
+    return this._saysRestFiles ?? (this.isPersistent() && this._http.asked);
   }
   /** unbound-electron's own (compile-cache.cjs): `{ folder, maxBytes }`, or null for none. */
   setCompileCache(options) {
