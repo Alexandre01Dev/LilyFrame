@@ -4445,6 +4445,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // (Where a film's time goes: its scripts, its layout, its paint, in milliseconds.)
     #[cfg(target_os = "macos")]
     let (mut film, mut asks_page) = ([0f64; 3], false);
+    #[cfg(target_os = "macos")]
+    let mut film_covered = 0usize;
     let mut list = DrawList::new();
     // The memory budget: its accounts pushed from this loop, its releasers run between frames (`memory_budget`).
     let memory = memory_budget_start(&args);
@@ -6732,8 +6734,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             if g.loaded(still) {
                 let Some((asked, clock)) = g.next(view.motion_now()) else {
                     eprintln!(
-                        "frames given: {} drawn, {} the same as the one before; waited {:.0} ms to be asked, {:.0} ms for pictures, {:.0} ms for a surface; scripts {:.0} ms, layout {:.0} ms, paint {:.0} ms",
-                        g.given, g.same, g.waited[0], g.waited[1], g.waited[2], film[0], film[1], film[2]
+                        "frames given: {} drawn, {} the same as the one before; waited {:.0} ms to be asked, {:.0} ms for pictures, {:.0} ms for a surface; scripts {:.0} ms, layout {:.0} ms, paint {:.0} ms; {} things covered by others not painted",
+                        g.given, g.same, g.waited[0], g.waited[1], g.waited[2], film[0], film[1], film[2], film_covered
                     );
                     cpuprof::report();
                     break;
@@ -7457,6 +7459,11 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             skipped += 1;
             frame_done(&mut times, (&mut window_stats, &mut watch), trace_times, view.frames, started, input_started, None);
             continue;
+        }
+        // (What no one can see is not painted: the card is what several films at once wait for.)
+        #[cfg(target_os = "macos")]
+        if giver.is_some() && !list.track_owners {
+            film_covered += list.drop_covered(scale, (fb_w as f32, fb_h as f32), &|texture| host.images.is_of_a_board(texture));
         }
         #[cfg(target_os = "macos")]
         let given = match giver.as_mut() {
