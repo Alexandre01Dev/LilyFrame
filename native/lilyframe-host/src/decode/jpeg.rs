@@ -70,9 +70,11 @@ fn takes(d: &[u8]) -> Option<(u32, u32)> {
         match marker {
             // Baseline, extended or progressive, each of 8 bits: a luma whole or halved, and two chromas.
             0xC0..=0xC2 if frame.is_none() => {
-                let [8, _, _, _, _, 3, a, luma, _, b, 0x11, _, c, 0x11, _] = *body else { return None };
-                // (Named R, G and B, they are, whatever else is said.)
-                if !matches!(luma, 0x11 | 0x21 | 0x22) || [a, b, c] == *b"RGB" {
+                let [8, _, _, _, _, 3, a, luma, _, b, blue, _, c, red, _] = *body else { return None };
+                // (Across and down, a digit each. ffmpeg's are 1 by 2 for whole chromas: as large as its luma, as 1 by 1 is.
+                // Named R, G and B, they are, whatever else is said.)
+                let known = matches!((luma, blue), (0x11 | 0x21 | 0x22, 0x11) | (0x12 | 0x22, 0x12));
+                if !known || blue != red || [a, b, c] == *b"RGB" {
                     return None;
                 }
                 let (width, height) = (u32::from(be16(i + 7)?), u32::from(be16(i + 5)?));
@@ -167,6 +169,19 @@ mod tests {
         }
         eprintln!("{given} photographs of {} opened by the reader", all.len());
         assert!(given * 2 > all.len(), "{given} of {}", all.len());
+    }
+
+    /// The pictures of a film as ffmpeg writes them, which say 1 by 2 for a chroma as large as the luma: a rule that knew 1 by 1
+    /// alone sent each of them to ImageIO, and nothing said so.
+    #[test]
+    fn a_picture_ffmpeg_wrote_is_given_to_the_reader() {
+        for jpeg in [&include_bytes!("../../tests/data/ffmpeg-444.jpg")[..], include_bytes!("../../tests/data/ffmpeg-422.jpg")] {
+            let (w, h, pixels) = open(jpeg).expect("opened by the reader");
+            let (sw, sh, drawn) = platform::decode_here(jpeg, Format::Jpeg).unwrap();
+            assert_eq!((w, h), (sw, sh));
+            let far: u64 = pixels.iter().zip(&drawn).map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
+            assert!(far < 3 * pixels.len() as u64, "{:.2} of 255 apart", far as f64 / pixels.len() as f64);
+        }
     }
 
     #[test]
@@ -274,6 +289,9 @@ mod tests {
         let halved = [[1, 0x22, 0], [2, 0x11, 1], [3, 0x11, 1]];
         assert_eq!(takes(&frame(0xC0, 8, 640, 480, &halved)), Some((640, 480)));
         assert_eq!(takes(&frame(0xC2, 8, 4096, 4096, &halved)), Some((4096, 4096)));
+        // (As ffmpeg writes them, whole and halved across: a film's pictures.)
+        assert!(takes(&frame(0xC0, 8, 940, 1720, &[[1, 0x12, 0], [2, 0x12, 0], [3, 0x12, 0]])).is_some());
+        assert!(takes(&frame(0xC0, 8, 940, 1720, &[[1, 0x22, 0], [2, 0x12, 0], [3, 0x12, 0]])).is_some());
         for (why, d) in [
             ("12 bits", frame(0xC1, 12, 640, 480, &halved)),
             ("lossless", frame(0xC3, 8, 640, 480, &halved)),
@@ -281,6 +299,7 @@ mod tests {
             ("inks", frame(0xC0, 8, 640, 480, &[halved[0], halved[1], halved[2], [4, 0x11, 0]])),
             ("red, green and blue", frame(0xC0, 8, 640, 480, &[[b'R', 0x11, 0], [b'G', 0x11, 0], [b'B', 0x11, 0]])),
             ("its chroma larger than its luma", frame(0xC0, 8, 640, 480, &[[1, 0x11, 0], [2, 0x22, 1], [3, 0x22, 1]])),
+            ("its chromas of two sizes", frame(0xC0, 8, 640, 480, &[[1, 0x22, 0], [2, 0x11, 1], [3, 0x12, 1]])),
             ("no width", frame(0xC0, 8, 0, 480, &halved)),
             ("progressive, of more than it may keep", frame(0xC2, 8, 4097, 4096, &halved)),
         ] {
