@@ -698,6 +698,16 @@ unsafe fn free_world(js: *mut Lfjs) {
     world::World::release(world);
 }
 
+/// What a worker's world holds let go of, its engine aside, which does not stop (workers.rs, `sleep_for_good`): what the bridge keeps for
+/// it, and its modules' states, whose connections and databases end with them. On its own thread, no native function under way.
+pub(crate) fn let_go_but_the_engine(js: *mut Lfjs) {
+    let _ = std::panic::catch_unwind(|| {
+        let Some(w) = world::World::of(js) else { return };
+        let_go(w);
+        drop(w.take_slots());
+    });
+}
+
 /// What the bridge keeps for a page let go: its workers, its ports, its keys. Once: a page that left before its world does.
 fn let_go(w: &world::World) {
     if w.left.replace(true) {
@@ -856,10 +866,12 @@ pub unsafe extern "C" fn lfjs_set_budget(js: *mut Lfjs, milliseconds: u32) {
 pub(crate) enum Passed {
     Time(u32),
     Memory(usize),
+    /// How many of its workers were told to end, and did not.
+    Workers(usize),
 }
 
 /// Ends the process, as its host does it: `why` 1 the time of a call passed (`amount` in milliseconds), 2 the memory of a page's
-/// scripts (in bytes; 0 for one without a limit of its own). Called from any thread, a script's own or the bridge's, while the script is
+/// scripts (in bytes; 0 for one without a limit of its own), 3 the number of its workers that did not end when they were told to. Called from any thread, a script's own or the bridge's, while the script is
 /// in the middle of what it does: it waits for nothing, and does not come back.
 pub type LfjsLastResort = unsafe extern "C" fn(user: *mut c_void, why: c_int, amount: u64);
 
@@ -882,6 +894,7 @@ pub(crate) fn end_process(why: Passed) {
     let (why, amount) = match why {
         Passed::Time(ms) => (1, u64::from(ms)),
         Passed::Memory(bytes) => (2, bytes as u64),
+        Passed::Workers(many) => (3, many as u64),
     };
     // SAFETY: as its host said it (`lfjs_set_last_resort`).
     unsafe { end(user as *mut c_void, why, amount) };

@@ -21,7 +21,8 @@
 //!   worker's realm. A nested worker's requests go up the same way, world by world.
 //! - **Ended**: `terminate()` (`lily.worker.terminate`), the scope's `close()` (`lily.worker.close`), or the world that
 //!   made it freed (`release`, from `lfjs_free`): the thread is told to stop, its engine interrupted
-//!   (`lilyjs_interrupt`), and it frees its world and its ports.
+//!   (`lilyjs_interrupt`), and it frees its world and its ports. One whose engine does not stop sleeps for good
+//!   (`sleep_for_good`).
 //! - **Bounded**: at most `MAX_WORKERS` workers alive under one page (each a thread and an engine).
 //!
 //! There is no other way to run a worker: the worker as a realm of the page's world, called by the page on its stack,
@@ -488,6 +489,34 @@ fn call(js: *mut Lfjs, name: &std::ffi::CStr, arg: &str) -> Option<String> {
     Some(String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(text as *const u8, length) }).into_owned())
 }
 
+thread_local! {
+    /// What this worker's thread says when it ends, for those who count it or wait for it.
+    static ENDS: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+}
+
+/// How many of the process's workers sleep for good.
+pub(crate) static ASLEEP: AtomicUsize = AtomicUsize::new(0);
+
+/// The most of them: each keeps what its engine holds. Past it the page is ended, where its process is its host's to end
+/// (`lfjs_set_last_resort`).
+const MAX_ASLEEP: usize = if cfg!(test) { 8 } else { 16 };
+
+/// This thread's worker was told to end and its engine does not stop (v8world.rs, `told_to_end`): it has ended for everybody else, and
+/// its thread runs no more. What its engine holds stays until the process ends. From within one of its collections, where nothing may be
+/// asked of the engine. Nothing is done on a thread that is no worker's.
+pub(crate) fn sleep_for_good() {
+    let Some(ends) = ENDS.with(|ends| ends.try_borrow_mut().ok().and_then(|mut ends| ends.take())) else { return };
+    ends();
+    eprintln!("lilyframe_jsbridge: a worker told to end did not stop: its thread sleeps from now on");
+    let asleep = ASLEEP.fetch_add(1, Ordering::SeqCst) + 1;
+    if asleep >= MAX_ASLEEP {
+        crate::end_process(crate::Passed::Workers(asleep));
+    }
+    loop {
+        std::thread::park();
+    }
+}
+
 /// The worker's thread: its world made, its scope started, its event loop run until it is stopped or closes itself.
 #[allow(clippy::too_many_arguments)]
 fn run(
@@ -521,6 +550,15 @@ fn run(
     if !js.is_null() {
         let world_id = World::of(js).map_or(0, |w| w.id);
         *link.engine.lock().unwrap_or_else(|e| e.into_inner()) = js as usize;
+        let (its_link, its_hub, its_js) = (link.clone(), hub.clone(), js as usize);
+        let ends: Box<dyn FnOnce()> = Box::new(move || {
+            *its_link.engine.lock().unwrap_or_else(|e| e.into_inner()) = 0;
+            // (What it held is let go of, as at any end, but its engine: its workers, its ports, its connections, its databases, its keys.)
+            crate::let_go_but_the_engine(its_js as *mut Lfjs);
+            its_hub.forget_world(world_id);
+            ended(&its_link, &its_hub, port);
+        });
+        ENDS.with(|e| *e.borrow_mut() = Some(ends));
         let started = Instant::now();
         let now = || clock + started.elapsed().as_secs_f64() * 1000.0;
         if !link.stopped() {
@@ -559,19 +597,26 @@ fn run(
             dirty_since_trim = true;
         }
         *link.engine.lock().unwrap_or_else(|e| e.into_inner()) = 0;
+        // (Its end is the usual one: what its engine still does, it is not to be put to sleep for.)
+        ENDS.with(|ends| ends.borrow_mut().take());
         crate::forget_heap(js);
         // SAFETY: made above on this thread, not used again (its own workers are stopped by it).
         unsafe { crate::lfjs_free(js) };
         hub.forget_world(world_id);
     }
+    // SAFETY: the reference given to the world as its host's user, which is gone.
+    drop(unsafe { Arc::from_raw(user as *const Link) });
+    ended(&link, &hub, port);
+}
+
+/// A worker ended: said to those who count it or wait for it.
+fn ended(link: &Link, hub: &Hub, port: Option<u64>) {
     // Its end of its port, if it never adopted it (stopped before its scope started, or its world not made): closed,
-    // with what its page posted there (W4). Adopted, it was closed with the world's ports just above.
+    // with what its page posted there (W4). Adopted, it was closed with the world's ports (`Hub::forget_world`).
     if let Some(port) = port {
         hub.close_unadopted(port);
     }
     hub.live_workers.fetch_sub(1, Ordering::SeqCst);
-    // SAFETY: the reference given to the world as its host's user, which is gone.
-    drop(unsafe { Arc::from_raw(user as *const Link) });
     *link.done.lock().unwrap_or_else(|e| e.into_inner()) = true;
     link.ended.notify_all();
 }

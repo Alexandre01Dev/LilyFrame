@@ -49,6 +49,7 @@ fn words(why: i32, amount: u64) -> (i32, String) {
     match why {
         2 if amount == 0 => (MEMORY, "its scripts took all the memory there was for them".to_owned()),
         2 => (MEMORY, format!("its scripts took more than {} MB of memory, the most they may have", amount >> 20)),
+        3 => (TIME, format!("{amount} of its workers were still running after they were told to end")),
         _ => (TIME, format!("one of its scripts was still running after {} seconds, the most one may take", amount as f64 / 1000.0)),
     }
 }
