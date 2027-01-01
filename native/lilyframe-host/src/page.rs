@@ -2478,6 +2478,11 @@ impl Page {
                 if value.group_opacity != light.group_opacity {
                     value.group_opacity = light.group_opacity;
                 }
+                if let (Some(image), Some(address)) = (value.image.as_deref_mut(), light.picture)
+                    && image.address != address
+                {
+                    address.clone_into(&mut image.address);
+                }
                 #[cfg(debug_assertions)]
                 if let Some(whole) = Node::from_record(&live.record_of(id)) {
                     let other = value.differing(&whole);

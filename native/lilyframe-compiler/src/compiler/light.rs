@@ -1,4 +1,5 @@
-//! What a script's animation changes at each frame: an element's own style, its transform or its opacity alone. Its node is
+//! What a script's animation changes at each frame: an element's own style, its transform or its opacity alone, or the
+//! picture an `img` shows (its `src`: a slideshow, a film's frames, a game's sprites), of the size of the last. Its node is
 //! given the new value without the element being built again: its rules, its box and what is in it stay what they were. A
 //! page that moves 280 elements a frame spent 9 ms of each building them again, 2 of them here (a Froglet page's profile:
 //! 43% of its time).
@@ -27,15 +28,30 @@ struct Known {
     turn: u32,
 }
 
-/// What is known of the elements a script moves (`Known`), those not moved for a while let go.
+/// The picture an `img` was last given so: what its `src` said, where it is drawn from, and its natural size.
+struct Shown {
+    source: String,
+    address: String,
+    size: ((f64, f64), f64),
+    turn: u32,
+}
+
+/// What is known of the elements a script moves (`Known`, `Shown`), those not moved for a while let go.
 #[derive(Default)]
 pub(crate) struct Moving {
     known: HashMap<ElementId, Known>,
+    shown: HashMap<ElementId, Shown>,
     turn: u32,
 }
 
 /// How many changes an element is known for once it stands still.
 const TURNS: u32 = 256;
+
+/// Whether an element says of its picture what the address of its `src` does not: its `content` is another picture, its
+/// `image-orientation` is asked of each file.
+pub(super) fn apart(c: &crate::computed::Computed) -> bool {
+    c.content_image.is_some() || c.text_other.contains_key("image-orientation")
+}
 
 /// What a style's change gives an element's node.
 struct Light {
@@ -44,7 +60,10 @@ struct Light {
     /// Its `transform`'s functions, and the value as its computed one is kept.
     transform: Option<(Vec<Primitive>, String)>,
     opacity: Option<f64>,
-    declarations: Vec<Declaration>,
+    /// Its style's declarations, when it changed.
+    declarations: Option<Vec<Declaration>>,
+    /// The picture it shows from now on.
+    picture: Option<Shown>,
 }
 
 impl Compilation {
@@ -54,10 +73,13 @@ impl Compilation {
             return None;
         }
         // (A selector naming the attribute, `[style*="none"]`, may match otherwise; a rule may be above the attribute.)
-        if self.cascade.names_attribute("style") || self.cascade.forces_a_transform_or_an_opacity() {
+        let says = |name: &str| changes.previous.values().flatten().any(|(n, _)| n == name);
+        let styles = says("style") && !self.cascade.names_attribute("style") && !self.cascade.forces_a_transform_or_an_opacity();
+        let pictures = says("src") && !self.cascade.names_attribute("src");
+        if !styles && !pictures {
             return None;
         }
-        let light: Vec<Light> = changes.attributes.iter().filter_map(|&e| self.light(changes, e)).collect();
+        let light: Vec<Light> = changes.attributes.iter().filter_map(|&e| self.light(changes, e, styles, pictures)).collect();
         if light.is_empty() {
             return None;
         }
@@ -79,15 +101,80 @@ impl Compilation {
         let turn = self.moved_by_script.turn;
         if turn % TURNS == 0 {
             self.moved_by_script.known.retain(|_, known| turn.wrapping_sub(known.turn) < TURNS);
+            self.moved_by_script.shown.retain(|_, shown| turn.wrapping_sub(shown.turn) < TURNS);
         }
         Some((made, left))
     }
 
-    fn light(&self, changes: &DomChanges, e: ElementId) -> Option<Light> {
-        let [(name, Some(before))] = changes.previous.get(&e)?.as_slice() else { return None };
-        if name != "style" || changes.parents.contains(&e) || Some(e) == self.root_element {
+    /// What the change gives an element's node, when that is all it does; `styles` and `pictures`, whether its style's and its
+    /// `src`'s may be given so.
+    fn light(&mut self, changes: &DomChanges, e: ElementId, styles: bool, pictures: bool) -> Option<Light> {
+        let previous = changes.previous.get(&e)?;
+        if previous.is_empty() || changes.parents.contains(&e) || Some(e) == self.root_element {
             return None;
         }
+        let (mut style, mut source) = (None, None);
+        for (name, before) in previous {
+            match name.as_str() {
+                "style" if styles => style = Some(before.as_deref()?),
+                "src" if pictures => source = Some(before.as_deref()?),
+                _ => return None,
+            }
+        }
+        let mut change = match style {
+            Some(before) => self.light_style(e, before)?,
+            None => Light { element: e, node: self.node_of.get(&e)?, transform: None, opacity: None, declarations: None, picture: None },
+        };
+        if let Some(before) = source {
+            change.picture = Some(self.light_picture(e, change.node, before)?);
+        }
+        Some(change)
+    }
+
+    /// The picture an `img` shows since its `src` changed from `before`: one of the last one's size, both there and the
+    /// attribute alone saying which. Its box, what it does on its line and how the picture is laid in it stay what they were.
+    fn light_picture(&mut self, e: ElementId, node: NodeId, before: &str) -> Option<Shown> {
+        let element = &self.dom[e];
+        // (Chosen among several, asked for in a way of its own, or that waits to be near the window: built.)
+        if element.tag != "img"
+            || ["srcset", "crossorigin", "loading"].iter().any(|name| element.has_attr(name))
+            || element.parent.is_some_and(|p| self.dom[p].tag == "picture")
+        {
+            return None;
+        }
+        let (before, source) = (before.trim(), element.attr("src")?.trim().to_string());
+        if before.is_empty() || source.is_empty() {
+            return None;
+        }
+        let drawn = self.tree[node].image.as_ref().filter(|i| !i.is_background && i.under.is_none())?.address.clone();
+        // (Its values are let go once it is built, having no element in it: what matters of them is kept.)
+        if self.computed.get(&e).map_or_else(|| self.pictures_apart.contains(&e), |c| apart(c)) {
+            return None;
+        }
+        let resolve = self.options.resolve_image.clone()?;
+        let says = self.referrer.of_element(&self.dom, e);
+        let size = match self.moved_by_script.shown.get(&e).filter(|shown| shown.source == before && shown.address == drawn) {
+            Some(shown) => shown.size,
+            None => {
+                if crate::site::saying(says, || resolve(before)).as_ref() != Some(&drawn) {
+                    return None;
+                }
+                crate::site::saying(says, || self.size_of_file(before))?
+            }
+        };
+        // (Not there, or still to come: built, for what the box is meanwhile.)
+        let address = crate::site::saying(says, || resolve(&source))?;
+        let of_this = crate::site::saying(says, || self.size_of_file(&source));
+        self.file_size = None;
+        if of_this? != size || size.0.0 <= 0.0 || size.0.1 <= 0.0 {
+            return None;
+        }
+        self.note_asked(&source);
+        Some(Shown { source, address, size, turn: self.moved_by_script.turn })
+    }
+
+    /// The same of its style, which was `before`.
+    fn light_style(&self, e: ElementId, before: &str) -> Option<Light> {
         let element = &self.dom[e];
         if matches!(element.tag.as_str(), "body" | "svg") {
             return None;
@@ -100,7 +187,7 @@ impl Compilation {
             return None;
         }
         // (The style it was given at the last frame is known; what its node draws is asked all the same.)
-        let known = self.moved_by_script.known.get(&e).filter(|known| known.text == *before);
+        let known = self.moved_by_script.known.get(&e).filter(|known| known.text == before);
         let read;
         let before = match known {
             Some(known) => &known.declarations,
@@ -113,7 +200,7 @@ impl Compilation {
         if before.len() != now.len() {
             return None;
         }
-        let mut change = Light { element: e, node, transform: None, opacity: None, declarations: Vec::new() };
+        let mut change = Light { element: e, node, transform: None, opacity: None, declarations: None, picture: None };
         for (was, is) in before.iter().zip(&now) {
             if was.property != is.property || was.important != is.important {
                 return None;
@@ -164,15 +251,23 @@ impl Compilation {
                 return None;
             }
         }
-        change.declarations = now;
+        change.declarations = Some(now);
         Some(change)
     }
 
     fn make_light(&mut self, change: Light) {
-        if let Some(text) = self.dom[change.element].attr("style") {
-            let turn = self.moved_by_script.turn;
+        let turn = self.moved_by_script.turn;
+        if let Some(shown) = change.picture {
+            if let Some(image) = self.tree[change.node].image.as_deref_mut() {
+                image.address.clone_from(&shown.address);
+            }
+            self.moved_by_script.shown.insert(change.element, Shown { turn, ..shown });
+        }
+        if let Some(declarations) = change.declarations
+            && let Some(text) = self.dom[change.element].attr("style")
+        {
             let transform = change.transform.as_ref().map(|(list, _)| list.clone());
-            let known = Known { text: text.to_string(), declarations: change.declarations, transform, turn };
+            let known = Known { text: text.to_string(), declarations, transform, turn };
             self.moved_by_script.known.insert(change.element, known);
         }
         let node = &mut self.tree[change.node];

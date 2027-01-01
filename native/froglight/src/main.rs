@@ -4064,7 +4064,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     if giver.is_some() {
         // (The film waits for its pictures, and nothing else of this process works meanwhile: as many at once as there are
         // cores.)
-        lilyframe_host::images::decode_at_once(std::thread::available_parallelism().map_or(4, |n| n.get()));
+        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        lilyframe_host::images::decode_at_once(cores);
+        lilyframe_host::decode::keep_buffers(cores);
     }
     let giving = args.give_frames.is_some();
     // An Electron window: its views' pages that run in page hosts shown over its page, from the surfaces they share with
@@ -7227,6 +7229,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             continue;
         }
         let drawn_anyway = capture.is_some()
+            // (Each frame asked for is answered, one that is the same too: give_frames.rs.)
+            || giving
             || bench.is_some()
             || args.self_test
             || args.redraw_always
@@ -7485,6 +7489,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 return Err(format!("--give-frames: {why}"));
             }
             host.frame_sent();
+            // (The pictures of the frames before: a film shows each once, or for a few frames in a row.)
+            host.release_undrawn_rasters(u64::MAX);
             unsafe { (e.engine_bind_window_framebuffer)(window) };
             film[2] += ms_since(draw_started, Instant::now());
         }

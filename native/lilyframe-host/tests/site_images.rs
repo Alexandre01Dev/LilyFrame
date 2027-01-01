@@ -1302,3 +1302,49 @@ fn another_site_forgets_the_previous_sites_refusals() {
     assert!(shown_at(&mut store, &address, 10.0, &mut made, &mut dropped) > 0);
     std::fs::remove_dir_all(&base).ok();
 }
+
+#[test]
+fn a_picture_a_script_asked_for_ahead_is_drawn_without_waiting_and_decoded_once() {
+    let (dir, side) = (std::env::temp_dir().join(format!("lilyframe-site-images-ahead-{}", std::process::id())), 512u32);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["one.png", "two.png"] {
+        std::fs::write(dir.join(name), large_png(side)).unwrap();
+    }
+    std::fs::write(dir.join("broken.png"), b"\x89PNG\r\n\x1a\nnothing").unwrap();
+    let address = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    let mut store = ImageStore::new(Default::default());
+    store.set_site(Some(dir.to_string_lossy().into_owned()));
+    for name in ["one.png", "two.png", "broken.png", "none.png", "one.png"] {
+        store.want(address(name));
+    }
+    let (mut came, started) = (Vec::new(), std::time::Instant::now());
+    while store.wants() {
+        assert!(started.elapsed().as_secs() < 60);
+        store.begin_frame();
+        came.extend(store.wanted_came());
+        // (Nothing draws them: no frame waits for them.)
+        assert_eq!(store.pending_drawn(), 0);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    came.sort();
+    let mut due = vec![(address("one.png"), true), (address("two.png"), true), (address("broken.png"), false), (address("none.png"), false)];
+    due.sort();
+    assert_eq!(came, due, "each said once");
+    // Many frames later still (one begun for the paint and asked for no more goes after a few), the first frame that draws one has
+    // it at once, from that same decode.
+    for _ in 0..40 {
+        store.begin_frame();
+    }
+    let mut uploads = 0u32;
+    for name in ["one.png", "two.png"] {
+        store.begin_frame();
+        assert!(store.image(&address(name), None, (64.0, 64.0), &mut |_, _, _, _| { uploads += 1; uploads }).is_some(), "{name} waited for");
+        assert_eq!(store.pending_drawn(), 0);
+    }
+    assert_eq!((uploads, store.raster_decoded_pixels), (2, 2 * u64::from(side) * u64::from(side)), "decoded once each");
+    // One that is on the card already is there.
+    store.want(address("two.png"));
+    assert_eq!(store.wanted_came(), [(address("two.png"), true)]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

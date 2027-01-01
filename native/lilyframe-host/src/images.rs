@@ -324,9 +324,28 @@ fn svg_told_size(text: &str) -> Option<(u32, u32)> {
 /// its canvases decode it): "[w,h]" for a raster, its head's size turned by its EXIF orientation (decode.rs, the rules
 /// a canvas draws it by); "[w,h,1]" for an SVG (`svg_told_size`); None for no file, or no image.
 pub fn file_image_size(path: &std::path::Path) -> Option<String> {
-    use std::io::{Read, Seek, SeekFrom};
+    /// The sizes read last, by the file and its stamp: a page asks for each of its pictures' several times.
+    static READ: Mutex<VecDeque<(String, (u64, Option<std::time::SystemTime>), Option<String>)>> = Mutex::new(VecDeque::new());
+    const READ_MOST: usize = 256;
     let path = path.to_str()?;
-    let (length, _) = lilyframe_compiler::held::stamp(path)?;
+    let stamp = lilyframe_compiler::held::stamp(path)?;
+    let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, _, size)) = read.iter().find(|(p, s, _)| *s == stamp && p == path) {
+        return size.clone();
+    }
+    drop(read);
+    let size = read_image_size(path, stamp.0);
+    read = READ.lock().unwrap_or_else(|e| e.into_inner());
+    read.retain(|(p, _, _)| p != path);
+    if read.len() >= READ_MOST {
+        read.pop_front();
+    }
+    read.push_back((path.to_owned(), stamp, size.clone()));
+    size
+}
+
+fn read_image_size(path: &str, length: u64) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
     let mut file = lilyframe_compiler::held::open(path).ok()?;
     let mut head = Vec::new();
     (&mut file).take(crate::decode::HEAD_BYTES as u64).read_to_end(&mut head).ok()?;
@@ -687,8 +706,8 @@ pub struct ImageStore {
     /// What is asked for is not in the window yet, but about to be (`Host::pictures_ahead`): it is given the room and the
     /// decoders the pictures seen leave, and gives them back as soon as one needs them.
     pub ahead: bool,
-    /// The page's frames are given one by one (froglight's give_frames.rs): a film decodes as many pictures as it has, the
-    /// person who made it having asked for it. (Until the page's limit is one of a pace, not of its whole life.)
+    /// The page's frames are given one by one (froglight's give_frames.rs): more of its pictures may be made ready ahead
+    /// (`AHEAD_BYTES_GIVEN`).
     pub frames_given: bool,
     /// The pictures asked for ahead by the page's scripts and not come yet (`want`).
     wanted: VecDeque<String>,
@@ -1176,7 +1195,7 @@ impl ImageStore {
         let mut undrawn: Vec<(u64, String, u32)> = self
             .variants
             .iter()
-            .filter(|(of, all)| all.iter().any(|v| v.frame < since) && !self.animations.contains_key(*of) && self.is_readable(of))
+            .filter(|(of, all)| all.iter().any(|v| v.frame < since) && !self.animations.contains_key(*of) && (self.frames_given || self.is_readable(of)))
             .flat_map(|(of, all)| all.iter().filter(|v| v.frame < since).map(|v| (v.used, of.clone(), v.texture)))
             .collect();
         undrawn.sort_unstable();
@@ -2270,6 +2289,7 @@ impl ImageStore {
         }
         let t = ImageTexture { texture, width, height };
         self.count_upload(texture, rgba.len());
+        crate::decode::done_with(rgba);
         self.raster_texture_pixels += pixels;
         let drawn = self.drawn_now();
         self.variants.entry(key.to_owned()).or_default().push(Variant { key: cache_key.clone(), pixels, used: self.clock, frame: drawn, texture });
@@ -2477,7 +2497,28 @@ impl ImageStore {
         };
         let started = std::time::Instant::now();
         let large = pw as u64 * ph as u64 >= WORKER_PIXELS;
-        let rgba = if !large {
+        let rgba = if large && self.frames_given {
+            // (A frame given to who asked for it waits for it, and has no later one to show it in: made now, its rows shared among
+            // the cores. One that a script changes at each frame was never the one drawn.)
+            let (rows, cores) = (from.min(all as u32) as usize, std::thread::available_parallelism().map_or(4, |n| n.get()).min(8));
+            let band = (ph as usize).div_ceil(cores);
+            let gradient = &gradient;
+            std::thread::scope(|scope| {
+                let bands: Vec<_> = (0..ph as usize)
+                    .step_by(band)
+                    .map(|at| {
+                        let part = rows + at..rows + (at + band).min(ph as usize);
+                        scope.spawn(move || match dither {
+                            Some(d) => dither_of(d, pw as usize, part.clone())
+                                .map(|(columns, rows)| gradient.render_dithered_rows(w as f64, h as f64, pw as usize, all, &columns, &rows, part)),
+                            None => Some(gradient.render_rows(w as f64, h as f64, pw as usize, all, part)),
+                        })
+                    })
+                    .collect();
+                bands.into_iter().map(|b| b.join().ok().flatten()).collect::<Option<Vec<_>>>()
+            })?
+            .concat()
+        } else if !large {
             // (Made here, at once; but not at every size of a window resized live: 382 rasters of a 73 px bar in 506
             // sizes of scalpel's window, once the large ones waited.)
             if pw as u64 * ph as u64 >= SETTLE_PIXELS && !self.settled(key, address) {

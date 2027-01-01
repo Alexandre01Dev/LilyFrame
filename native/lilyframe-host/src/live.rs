@@ -129,6 +129,8 @@ pub(crate) struct LightChange<'a> {
     pub transform: [f64; 10],
     pub source: Option<&'a lilyframe_compiler::compiler::transform::TransformSource>,
     pub group_opacity: Option<f64>,
+    /// Where its picture is drawn from.
+    pub picture: Option<&'a str>,
 }
 
 /// Why a page whose tree changed cannot be shown in place, which compiling it again says better.
@@ -252,14 +254,14 @@ impl LiveStates {
         record(&self.page.tree, node, &self.at.places)
     }
 
-    /// The transformation, its functions and the group opacity of a node the last change gave these alone; None for any
+    /// The transformation, its functions, the group opacity and the picture's address of a node the last change gave these alone; None for any
     /// other. (Its record says the same, and all the rest, which did not change: made and read, it was half of what an
     /// animated box cost.)
     pub(crate) fn light_of(&self, node: NodeId) -> Option<LightChange<'_>> {
         self.light.contains(&node).then(|| {
             let n = &self.page.tree[node];
             let t = &n.style.transform;
-            LightChange { transform: [t.a, t.b, t.c, t.d, t.e, t.f, t.ew, t.fw, t.eh, t.fh], source: n.transform_source.as_deref(), group_opacity: n.group_opacity }
+            LightChange { transform: [t.a, t.b, t.c, t.d, t.e, t.f, t.ew, t.fw, t.eh, t.fh], source: n.transform_source.as_deref(), group_opacity: n.group_opacity, picture: n.image.as_deref().map(|i| i.address.as_str()) }
         })
     }
 

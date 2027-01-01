@@ -1769,6 +1769,10 @@ fn image_size_read(address: &str) -> Option<(f64, f64)> {
 
 /// The natural size a picture's bytes tell, whole or their beginning.
 fn image_size_of(data: &[u8]) -> Option<(f64, f64)> {
+    // (Its first byte but the blanks: a photograph's 32 KB were read as text, twice, to find that they are no markup.)
+    if !begins_with_markup(data) {
+        return raster_size(data).map(|(w, h)| if (5..=8).contains(&crate::exif::orientation(data)) { (h, w) } else { (w, h) });
+    }
     let head_bytes = &data[..data.len().min(512)];
     let head = String::from_utf8_lossy(head_bytes);
     let head = head.trim_start_matches(['\u{FEFF}', ' ', '\t', '\r', '\n']).to_string();
@@ -1780,8 +1784,17 @@ fn image_size_of(data: &[u8]) -> Option<(f64, f64)> {
     raster_size(data).map(|(w, h)| if (5..=8).contains(&crate::exif::orientation(data)) { (h, w) } else { (w, h) })
 }
 
+/// Whether some bytes begin with `<`, blanks and a byte order mark apart.
+fn begins_with_markup(data: &[u8]) -> bool {
+    let data = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
+    data.iter().find(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n')) == Some(&b'<')
+}
+
 /// Whether an image's bytes (its beginning) are an SVG's: markup whose first element is an svg.
 fn is_svg(data: &[u8]) -> bool {
+    if !begins_with_markup(data) {
+        return false;
+    }
     let text = String::from_utf8_lossy(&data[..data.len().min(32 * 1024)]);
     let mut rest = text.trim_start_matches(['\u{FEFF}', ' ', '\t', '\r', '\n']);
     loop {

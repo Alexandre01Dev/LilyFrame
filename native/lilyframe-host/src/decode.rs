@@ -22,6 +22,41 @@ pub const MAX_BYTES: usize = 32 << 20;
 /// How long a decode may take: past it, the image is not shown (its thread left to end on its own).
 pub const MAX_TIME: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Buffers of pictures decoded and given to the graphics card, kept for the next ones of a film (`keep_buffers`): the system clears
+/// each new one, and takes it back, page by page.
+static BUFFERS: std::sync::Mutex<Vec<Vec<u8>>> = std::sync::Mutex::new(Vec::new());
+static KEPT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many buffers are kept from now on (0, as it starts: none).
+pub fn keep_buffers(most: usize) {
+    KEPT.store(most, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A picture's pixels, not needed any more.
+pub(crate) fn done_with(buffer: Vec<u8>) {
+    let most = KEPT.load(std::sync::atomic::Ordering::Relaxed);
+    if most > 0 && let Ok(mut kept) = BUFFERS.lock() && kept.len() < most {
+        kept.push(buffer);
+    }
+}
+
+/// `length` bytes for a picture's pixels: zeros, or, when every one of them is about to be written (`covered`), what a buffer
+/// used before had. None when there is no memory for them.
+#[allow(dead_code)]
+pub(crate) fn buffer(length: usize, covered: bool) -> Option<Vec<u8>> {
+    if covered && KEPT.load(std::sync::atomic::Ordering::Relaxed) > 0 && let Ok(mut kept) = BUFFERS.lock()
+        && let Some(at) = kept.iter().position(|b| b.len() == length)
+    {
+        return Some(kept.swap_remove(at));
+    }
+    let layout = std::alloc::Layout::array::<u8>(length).ok().filter(|l| l.size() > 0)?;
+    // SAFETY: a layout of some bytes; zeros, each a valid `u8`, in an allocation of exactly `length` bytes made as a Vec's is.
+    unsafe {
+        let at = std::alloc::alloc_zeroed(layout);
+        (!at.is_null()).then(|| Vec::from_raw_parts(at, length, length))
+    }
+}
+
 /// Whether a size may be decoded: within `MAX_SIDE` a side and `MAX_PIXELS` in all, not empty.
 pub fn allowed(width: u32, height: u32) -> bool {
     width > 0 && height > 0 && width <= MAX_SIDE && height <= MAX_SIDE && u64::from(width) * u64::from(height) <= MAX_PIXELS
@@ -1334,6 +1369,8 @@ mod platform {
 
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
+        /// 0, 5, 6: no alpha (none, or a byte of it that says nothing).
+        fn CGImageGetAlphaInfo(image: *const c_void) -> u32;
         fn CGImageGetWidth(image: *const c_void) -> usize;
         fn CGImageGetHeight(image: *const c_void) -> usize;
         fn CGColorSpaceCreateDeviceRGB() -> *const c_void;
@@ -1468,9 +1505,8 @@ mod platform {
             }
             let stride = (fw as usize).checked_mul(4)?;
             let total = stride.checked_mul(fh as usize)?;
-            let mut rgba = Vec::new();
-            rgba.try_reserve_exact(total).ok()?;
-            rgba.resize(total, 0u8);
+            let opaque = matches!(CGImageGetAlphaInfo(img.0), 0 | 5 | 6);
+            let mut rgba = super::buffer(total, opaque)?;
 
             let space = Cf(CGColorSpaceCreateDeviceRGB());
             if space.0.is_null() {
@@ -1495,8 +1531,9 @@ mod platform {
             CGContextDrawImage(ctx.0, rect, img.0);
             drop(ctx);
 
-            // Convert premultiplied RGBA back to straight RGBA, as LilyFrame's ImageStore expects.
-            for px in rgba.chunks_exact_mut(4) {
+            // Convert premultiplied RGBA back to straight RGBA, as LilyFrame's ImageStore expects. (Nothing to do for a picture
+            // without alpha, a JPEG.)
+            for px in rgba.chunks_exact_mut(4).take(if opaque { 0 } else { usize::MAX }) {
                 let a = px[3];
                 if a == 0 {
                     px[0] = 0;

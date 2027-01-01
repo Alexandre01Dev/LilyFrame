@@ -662,6 +662,14 @@ impl GpuWaiter {
         started.ok().map(|_| GpuWaiter { frames })
     }
 
+    /// Calls `done` on the waiting thread after the calls asked for before it, nothing more asked of the GPU (Metal).
+    pub fn in_turn(&self, done: Done) {
+        // (0: what the GPU has drawn from the start.)
+        if let Err(back) = self.frames.send((Fence::Metal(0), done)) {
+            (back.0.1)(true);
+        }
+    }
+
     /// Calls `done` on the waiting thread once the GPU has drawn what the current context asked of it so far; the calls in
     /// the order they were asked for.
     pub fn after(&self, done: Done) {

@@ -950,6 +950,11 @@ impl Compilation {
             // (Its parent's are kept: it has a child that is an element.)
             let Some(c) = self.computed.remove(&e) else { continue };
             self.taken.keep(e, c.takes);
+            if super::light::apart(&c) {
+                self.pictures_apart.insert(e);
+            } else {
+                self.pictures_apart.remove(&e);
+            }
             // (Of one that moves and holds no text, no box says its text's colour.)
             if (c.color_moves.is_some() || c.motion.as_ref().is_some_and(|m| m.transition_durations.is_some())) && self.dom[e].children.is_empty() {
                 self.untold_colours.insert(e, c.color);

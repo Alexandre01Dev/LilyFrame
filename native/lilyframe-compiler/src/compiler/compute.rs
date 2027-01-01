@@ -974,7 +974,7 @@ impl Compilation {
 
     /// The natural size the options give for an image's address, the last one kept while its element is built (each
     /// answer reads the file's head), and the ratio of an SVG that gives nothing else (0 for any other).
-    fn size_of_file(&mut self, source: &str) -> Option<((f64, f64), f64)> {
+    pub(super) fn size_of_file(&mut self, source: &str) -> Option<((f64, f64), f64)> {
         if let Some((of, size, ratio)) = &self.file_size
             && of == source
         {

@@ -548,6 +548,9 @@ pub struct Compilation {
     /// The font list and the language of the elements whose values are not kept (`trim`), when they are not their
     /// parent's: which of them a new font draws (`drawn_in`).
     pub(super) own_fonts: HashMap<ElementId, (crate::atom::Atom, Option<crate::atom::Atom>)>,
+    /// Of the elements whose computed values are let go (`trim`), those that say of their picture what its address does not
+    /// (`light::apart`).
+    pictures_apart: HashSet<ElementId>,
     pub(crate) root_font_size: f64,
     /// What the viewport's permanent scrollbars take of its width and height, which its units are less of
     /// (`Compilation::permanent_bars`).
@@ -954,6 +957,7 @@ impl Compilation {
             not_drawn: HashSet::new(),
             computed: Default::default(),
             own_fonts: Default::default(),
+            pictures_apart: Default::default(),
             root_font_size: 16.0,
             viewport_bars: (0.0, 0.0),
             root_text: None,

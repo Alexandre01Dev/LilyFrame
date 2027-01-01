@@ -141,7 +141,7 @@ fn changed_features(element: &crate::html::Element, previous: &[(String, Option<
 pub struct Restructured {
     /// The nodes (kept, by their ids after any compaction) whose content changed.
     pub patched: HashSet<NodeId>,
-    /// Of these, those given another transformation or group opacity and nothing else (`light.rs`).
+    /// Of these, those given another transformation, group opacity or picture's address and nothing else (`light.rs`).
     pub light: HashSet<NodeId>,
     /// When the tree was compacted: each old id's new one (None: taken out).
     pub remap: Option<Vec<Option<NodeId>>>,
@@ -404,7 +404,7 @@ impl Compilation {
             self.verify_restyle(&made.iter().map(|&(e, _)| e).collect())?;
         }
         if std::env::var_os("LF_TRACE_REGION").is_some() {
-            eprintln!("trace: light: {} elements moved or faded in place", made.len());
+            eprintln!("trace: light: {} elements moved, faded or given another picture in place", made.len());
         }
         Ok(r)
     }
@@ -2356,6 +2356,7 @@ impl Compilation {
                 self.element_of.remove(&n);
             }
             self.computed.remove(&e);
+            self.pictures_apart.remove(&e);
             self.forget_moments(e);
             self.own_fonts.remove(&e);
             self.pseudo_of.remove(&e);

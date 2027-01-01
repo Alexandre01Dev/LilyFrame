@@ -197,3 +197,94 @@ fn a_gradient_of_the_page_moves_in_place() {
         }
     }
 }
+
+/// `options`, of a site whose pictures are 100 by 50 (`a…`), 80 by 50 (`b…`), vectors of a ratio alone (`v…`), or not there.
+fn with_pictures() -> lilyframe_compiler::compiler::CompileOptions {
+    let size = |source: &str| match source.as_bytes().first() {
+        Some(b'a') => Some((100.0, 50.0)),
+        Some(b'b') => Some((80.0, 50.0)),
+        Some(b'v') => Some((300.0, 150.0)),
+        _ => None,
+    };
+    lilyframe_compiler::compiler::CompileOptions {
+        resolve_image: Some(std::rc::Rc::new(move |source: &str| size(source).map(|_| format!("/site/{source}")))),
+        image_size: Some(std::rc::Rc::new(size)),
+        ..options()
+    }
+}
+
+/// An img given another `src` (and another style with it, when there is one): whether it was made without building it again.
+fn shows(head: &str, body: &str, source: &str, style: Option<&str>) -> bool {
+    let html = format!("<!doctype html><html><head>{CSS}{head}</head><body><p>before {body} after</p></body></html>");
+    let mut page = compile_dom(html::parse_with(&html, false, true), with_pictures());
+    let e = id(&page.dom, "x");
+    let mut changes = DomChanges::default();
+    for (name, value) in [("src", Some(source)), ("style", style)] {
+        let Some(value) = value else { continue };
+        changes.note_previous(e, name, page.dom[e].attr(name));
+        page.dom[e].set_attr(name, value.to_string());
+    }
+    changes.attributes.insert(e);
+    let r = page.restructure(&changes).unwrap_or_else(|why| panic!("not in place ({why}): {body} -> {source}"));
+    let (here, fresh) = (records(&page), records(&compile_dom(page.dom.clone(), with_pictures())));
+    assert!(here == fresh, "as compiled so: {body} -> {source}");
+    r.count == 0 && r.patched.len() == 1 && r.light.len() == 1
+}
+
+#[test]
+fn a_picture_of_the_same_size_is_given_to_the_node() {
+    for body in [
+        "<img id=x src=a1.jpg>",
+        "<img id=x src=' a1.jpg ' alt='a slide' width=40 class=origin>",
+        "<img id=x src=a1.jpg style='width: 30px; object-fit: cover; object-view-box: inset(10%)'>",
+        "<img id=x src=a1.jpg decoding=async style='position: absolute; opacity: .5'>",
+    ] {
+        assert!(shows("", body, "a2.jpg", None), "{body}");
+    }
+    // (With where it is put: a slideshow that slides, a sprite that walks.)
+    assert!(shows("", "<img id=x src=a1.jpg style='transform: scale(2); opacity: .5'>", "a2.jpg", Some("transform: scale(3); opacity: .6")));
+    // (Said again with what it is: its picture came.)
+    assert!(shows("", "<img id=x src=a1.jpg>", "a1.jpg", None));
+}
+
+#[test]
+fn a_picture_that_may_change_more_than_itself_is_built_again() {
+    for (body, source) in [
+        // (Of another size, none, or one that was none.)
+        ("<img id=x src=a1.jpg>", "b1.jpg"),
+        ("<img id=x src=a1.jpg alt=missing>", "gone.jpg"),
+        ("<img id=x src=a1.jpg alt=missing>", ""),
+        ("<img id=x src=gone.jpg alt=missing>", "a1.jpg"),
+        // (One of several, or asked for its own way.)
+        ("<img id=x src=a1.jpg srcset='a3.jpg 2x'>", "a2.jpg"),
+        ("<picture><source srcset=a3.jpg media='(min-width: 1px)'><img id=x src=a1.jpg></picture>", "a2.jpg"),
+        ("<img id=x src=a1.jpg crossorigin>", "a2.jpg"),
+        ("<img id=x src=a1.jpg loading=lazy>", "a2.jpg"),
+        // (Its content is another picture's.)
+        ("<img id=x src=a1.jpg style='content: url(a3.jpg)'>", "a2.jpg"),
+        ("<img id=x src=a1.jpg style='image-orientation: none'>", "a2.jpg"),
+    ] {
+        assert!(!shows("", body, source, None), "{body} -> {source}");
+    }
+    // (A rule that looks at its address; a style that changes more.)
+    assert!(!shows("<style>[src*='2'] { border: 3px solid red }</style>", "<img id=x src=a1.jpg>", "a2.jpg", None));
+    assert!(!shows("", "<img id=x src=a1.jpg style='width: 30px'>", "a2.jpg", Some("width: 40px")));
+}
+
+#[test]
+fn a_slideshow_stays_what_it_would_be_compiled_so() {
+    let html = format!("<!doctype html><html><head>{CSS}</head><body><div class=grid><img id=x src=a0.jpg><img id=y src=a0.jpg style='opacity: .1'></div></body></html>");
+    let mut page = compile_dom(html::parse_with(&html, false, true), with_pictures());
+    for n in 1..40 {
+        let mut changes = DomChanges::default();
+        // (One in seven is of another size: built, and the next given again from it.)
+        for (name, source) in [("x", format!("{}{n}.jpg", if n % 7 == 0 { 'b' } else { 'a' })), ("y", format!("a{}.jpg", n / 3))] {
+            let e = id(&page.dom, name);
+            changes.note_previous(e, "src", page.dom[e].attr("src"));
+            page.dom[e].set_attr("src", source);
+            changes.attributes.insert(e);
+        }
+        page.restructure(&changes).unwrap_or_else(|why| panic!("not in place ({why}) at {n}"));
+        assert!(records(&page) == records(&compile_dom(page.dom.clone(), with_pictures())), "as compiled so, at {n}");
+    }
+}
