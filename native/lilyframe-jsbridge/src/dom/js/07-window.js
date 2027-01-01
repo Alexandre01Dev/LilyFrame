@@ -1794,18 +1794,41 @@
     // (`raw`: its body taken as bytes, not in base64 in the answer's text.)
     return hostRequestLater({ ...hostRequest(url, method, headers, bytes, extra), raw: true }, (r, body) => done(hostAnswer(r, body)));
   }
+  // The same, its body given as it comes, as the bridge's own network's (076-net.js): `on.whole` the answer when all of it is there at once, else
+  // `on.head`, `on.data` for each piece, then `on.end` or `on.error`.
+  const laterPieces = new Map(); // ticket -> on
+  function hostFetchPieces(url, method, headers, bytes, extra, on) {
+    const ticket = hostRequestLater({ ...hostRequest(url, method, headers, bytes, extra), raw: true, pieces: true }, (r, body) => on.whole(hostAnswer(r, body)));
+    if (ticket) laterPieces.set(ticket, on);
+    return ticket;
+  }
   // Its answer no longer wanted (aborted, opened again, timed out): dropped as it comes.
   function forgetLater(ticket) {
+    laterPieces.delete(ticket);
     if (ticket && laterFetches.delete(ticket)) hostCall('fetch.forget', String(ticket));
   }
   function laterFetchPoll() {
     if (!laterFetches.size) return;
     const answers = hostJson('fetch.answers', [...laterFetches.keys()]);
     if (!Array.isArray(answers)) return;
-    for (const [ticket, r, length, kept] of answers) {
-      const done = laterFetches.get(ticket);
+    for (const [ticket, r, length, kept, state] of answers) {
+      const done = laterFetches.get(ticket), on = laterPieces.get(ticket);
       if (!done) continue;
+      // (`state`: an answer that comes in pieces, its first with the answer itself. 1 more to come, 0 its end, -1 it failed.)
+      if (state !== undefined) {
+        const body = length === null ? null : hostCall('fetch.body', String(ticket));
+        if (state !== 1) { laterFetches.delete(ticket); laterPieces.delete(ticket); }
+        if (!on) continue;
+        queueTask(() => {
+          if (r) on.head({ status: r.status ?? 200, statusText: r.statusText ?? '', headers: Object.entries(r.headers || {}), url: r.url, redirected: !!r.redirected, type: r.type });
+          if (body) on.data(null, new Uint8Array(body));
+          if (state === 0) on.end();
+          else if (state === -1) on.error({ message: 'network error' });
+        });
+        continue;
+      }
       laterFetches.delete(ticket);
+      laterPieces.delete(ticket);
       // (A body that came as bytes, taken now; one the host no longer has is a request that failed.)
       // (`kept`: an image the host kept, its size: 03-html.js, otherOriginImageLater.)
       if (length === undefined || length === null) queueTask(() => done(r, undefined, kept));
@@ -1854,9 +1877,22 @@
         }
         if (done) return;
         // Answered later (a page from the web's request), this thread free meanwhile; aborted, its answer is dropped.
-        const ticket = hostFetchLater(s.url, s.method, s.headers, bytes, extra, (r) => { if (!done) { done = true; settle(r); } });
+        // (Its body given as it comes, so that what is written to the page is read as it is written.)
+        let ticket = 0, body = null;
+        ticket = hostFetchPieces(s.url, s.method, s.headers, bytes, extra, {
+          whole: (r) => { if (!done) { done = true; settle(r); } },
+          head(ev) {
+            if (done) return;
+            done = true;
+            body = bodyComing(() => forgetLater(ticket));
+            resolve(responseComing({ ...ev, url: ev.url || s.url }, body.stream));
+          },
+          data(ev, chunk) { if (body) body.data(chunk); },
+          end() { if (body) body.end(); },
+          error() { if (body) body.fail(new TypeError('network error')); },
+        });
         if (ticket) {
-          abortAlgorithms(s.signal).push(() => forgetLater(ticket));
+          abortAlgorithms(s.signal).push(() => { forgetLater(ticket); if (body) body.fail(s.signal.reason); });
           return;
         }
         queueTask(() => fetchFromHost(bytes));
@@ -2000,7 +2036,7 @@
       if (b.type && !s.headers.has('content-type')) s.headers.set('content-type', b.type);
       // Another origin over the network, when the host granted it (076-net.js).
       const extra = { credentials: this.withCredentials ? 'include' : 'same-origin', mode: 'cors' };
-      if (netRoute(s.url, extra) && (s.async || !networkPage)) {
+      if (netRoute(s.url, extra) && (s.async || !corsPage)) {
         netXhrSend(this, s, b.record || b.bytes);
         return;
       }
@@ -2030,10 +2066,19 @@
         if (s.aborted) return;
         // Answered later (a page from the web's request), this thread free meanwhile; aborted, opened again or timed
         // out, its answer is dropped.
-        const ticket = hostFetchLater(s.url, s.method, s.headers, b.bytes, extra, (r) => {
-          if (s.later !== ticket) return;
-          laterXhrStop(s);
-          if (!s.aborted) finish(r);
+        let ticket = 0;
+        const on = xhrComing(this, s, 0);
+        const still = (f) => (ev, chunk) => { if (s.later === ticket && !s.aborted) f(ev, chunk); };
+        ticket = hostFetchPieces(s.url, s.method, s.headers, b.bytes, extra, {
+          whole(r) {
+            if (s.later !== ticket) return;
+            laterXhrStop(s);
+            if (!s.aborted) finish(r);
+          },
+          head: still((ev) => on.head({ ...ev, url: ev.url || s.url })),
+          data: still(on.data),
+          end: still(() => { laterXhrStop(s); on.end(); }),
+          error: still(() => { laterXhrStop(s); on.error(); }),
         });
         if (ticket) {
           s.later = ticket;
@@ -2768,6 +2813,8 @@
   // servers it is loaded from set and its fetches carry (the host asks the main process: `cookie.get`, `cookie.set`);
   // anywhere else, or when the host does not answer, the page's own.
   let networkPage = false;
+  // Its requests of another origin are under CORS, checked natively (src/net/cors.rs): a page from the web, or one of an application's own scheme.
+  let corsPage = false;
   function documentCookie() {
     if (opaqueOrigin) refuseOpaque('read', 'cookie', 'Document', OPAQUE_SANDBOXED, "Cookies are disabled inside 'data:' URLs.");
     if (networkPage) {

@@ -1096,15 +1096,13 @@ not sent again, and what a `javascript:` address writes, which is not shown).
   contained by a process boundary.
 
 What is not done, and what differs from Chromium:
-- **A page's requests are synchronous on its thread.** The page waits while the main process fetches (30 s at most for
-  a request, 28 s for the network), and a body comes whole: no streaming of a response into the page.
-- **Not through the session**: a page's own `fetch()` and `XMLHttpRequest` of another origin, and WebSocket. They go
-  over the bridge's own network: every Electron window is granted `net` (froglight's `ELECTRON_NET`), and that network
-  streams an answer into the page, which the main process's whole answers would not. It sends neither the session's
-  cookies nor a Referer, and the session's `webRequest` listeners do not see these requests. A page's `<img>` and
-  `Image` of another origin go through the session (since 6cf157a1), as all of an iframe's requests do (an iframe is
-  granted nothing). There is no `EventSource`. A worker's requests take the page's route but are not tested. A
-  utility process's `net` is Node's fetch, without a session (as before).
+- **Some requests of a page wait for their answer on its thread** (a synchronous `XMLHttpRequest`, a worker's: 30 s at most for a
+  request, 28 s for the network). Its `fetch` and `XMLHttpRequest` do not, and their bodies are read as they come
+  (`test/as-it-comes.test.cjs`).
+- **Not through the session, where nothing listens to it**: a page's own `fetch()` and `XMLHttpRequest` of another origin without cookies, and
+  WebSocket. They go over the bridge's own network (every Electron window is granted `net`, froglight's `ELECTRON_NET`), which sends none
+  of the session's cookies. ("Where a session listens", above, for the others.) There is no `EventSource`. What an application's own page names
+  of another origin in its markup (a script, a style sheet, a font, an iframe, a background) is not fetched. A utility process's `net` is Node's fetch, without a session.
 - **Missing from the network**: authentication prompts (`login`), client certificates, proxies. The
   public suffix list is a copy of a given day's (its README says which): Chromium's is the one built into it.
 - **What the requests do not carry, or carry approximately**:
@@ -1123,13 +1121,21 @@ What is not done, and what differs from Chromium:
 - **The main resource is always HTML**, and the charset its `Content-Type` names is lost (the page's own `<meta
   charset>` is read). A window's page and an iframe's document keep one file per path (their address is read back
   from it): two that differ only by their query share it. A page's subresources do not (0e442d26, "The spool").
-- **An application's own page asks other origins without the session.** Such a page (`file:`, its application's scheme) is given
-  the network whole (`ELECTRON_NET` in `froglight/src/main.rs`): the bridge sends its request to another origin over the system's
-  HTTP stack (`076-net.js`), not through the main process, and does not hold the answer to CORS. (Its application's code has
-  Node, and could ask for the same.) A page from the web is held to CORS wherever its request goes: natively (`src/net/cors.rs`), or through its session,
-  which makes those that take cookies, are opaque or are a picture's. So are its modules (`test/foreign-modules.test.cjs`) and
-  its iframes' pictures (`test/frame-images.test.cjs`), and what Chromium's Opaque Response Blocking keeps from a page is kept
-  from it (`lib/electron/orb.cjs`, `test/orb.test.cjs`).
+- **An application's own page reads other origins as it does under Electron** (`test/own-scheme-cors.test.cjs`, beside what Electron 44.10
+  answered). A page of its own scheme is held to CORS, its origin `app://host` for a scheme registered as `standard` and `null` for any
+  other, whatever its other privileges (`corsEnabled`, `bypassCSP`, `secure` change nothing to it). A `file:` page is held to none, and its
+  requests say no origin: Electron's own rule (its fuse `grantFileProtocolExtraPrivileges`, on unless the application turns it off; it is not
+  read here). Nor is any page of a window with `webSecurity: false`. Each request takes one of two ways, and CORS is judged on both: the
+  system's HTTP stack, from the bridge (`076-net.js`, `src/net/cors.rs`), for one under CORS without cookies, and for a `file:` page; or
+  the main process and its session, for one that takes cookies, is opaque, outlives its page or is a picture's or a film's. So are a page from the
+  web's, its modules (`test/foreign-modules.test.cjs`) and its iframes' pictures (`test/frame-images.test.cjs`), and what Chromium's Opaque
+  Response Blocking keeps from a page is kept from it (`lib/electron/orb.cjs`, `test/orb.test.cjs`).
+- **Where a session listens, every request is its own.** With a `webRequest` listener that may hear of the web, or a handler of `http` or
+  `https` (`protocol.handle`), all that a page of it asks goes through the main process, whatever the page is, from the moment the listener
+  is set: what it cancels does not leave, and what it changes is sent (`test/session-filter.test.cjs`: each road a page has, beside Electron's). A
+  WebSocket is asked about first (`onBeforeRequest`, `onBeforeSendHeaders`), then opened by the bridge, with the headers added but for `Cookie`,
+  `Origin` and the handshake's own; `onHeadersReceived` does not hear of its answer. What such a page's iframes and workers ask stays as it was:
+  a page from the web's goes through its session, an application's own page's is not sent.
 - **A picture of another origin may be asked for more than once.** In a page from the web and in its iframes, an `<img>`
   of another origin is asked of the main process for the page's scripts (its record: its size, its bytes for a canvas)
   and again for the file FrogLight draws (the compiler's `scheme_file`). Up to three requests were counted for one picture on

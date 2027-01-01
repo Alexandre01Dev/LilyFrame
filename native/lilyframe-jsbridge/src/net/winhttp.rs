@@ -600,6 +600,7 @@ pub fn connect_socket(
     url: &Url,
     protocols: &[String],
     page_origin: Option<&str>,
+    more: &[(String, String)],
     policy: &Policy,
     cancel: &Arc<Cancel>,
     connected: &dyn Fn(Option<IpAddr>) -> Result<(), NetError>,
@@ -607,7 +608,7 @@ pub fn connect_socket(
     let origin = url.origin();
     #[cfg(test)]
     TEST_PATH.with(|p| *p.borrow_mut() = format!("(socket) {}", url.path));
-    let mut headers = Vec::new();
+    let mut headers = more.to_vec();
     if !protocols.is_empty() {
         headers.push(("Sec-WebSocket-Protocol".to_string(), protocols.join(", ")));
     }

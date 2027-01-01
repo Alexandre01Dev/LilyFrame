@@ -55,9 +55,26 @@ function schemesWith(privilege) {
   return [...privileged].filter(([, p]) => p && p[privilege] === true).map(([scheme]) => scheme.toLowerCase());
 }
 
+/** Who hears that what a session listens to of the web may have changed (windows.cjs: its windows are told). */
+const hearing = new Set();
+const heard = () => hearing.forEach((hear) => hear());
+/** A Map that says when it changes. */
+class Said extends Map {
+  set(key, value) {
+    super.set(key, value);
+    heard();
+    return this;
+  }
+  delete(key) {
+    const was = super.delete(key);
+    if (was) heard();
+    return was;
+  }
+}
+
 class Protocol {
   constructor() {
-    this._handlers = new Map(); // scheme → { kind, fn }
+    this._handlers = new Said(); // scheme → { kind, fn }
   }
   registerSchemesAsPrivileged(list) {
     for (const s of list || []) if (s && s.scheme) privileged.set(String(s.scheme), { ...(s.privileges || {}) });
@@ -507,9 +524,16 @@ function passesFilter(filter, details) {
 
 let nextRequestId = 1;
 
+/** Whether a filter may let an address of the web through: it has no pattern, or one of the web's schemes or of any (`*`, `<all_urls>`). */
+const mayBeWeb = (filter) => !(filter && Array.isArray(filter.urls) && filter.urls.length) || filter.urls.some((p) => /^(?:<all_urls>|\*|https?|wss?)/i.test(String(p)));
+
 class WebRequest {
   constructor() {
-    this._listeners = new Map();
+    this._listeners = new Said();
+  }
+  /** Whether one of its listeners hears of requests of the web. */
+  get _ofWeb() {
+    return [...this._listeners.values()].some((l) => mayBeWeb(l.filter));
   }
   _set(name, filter, fn) {
     if (typeof filter === 'function') [filter, fn] = [null, filter];
@@ -661,6 +685,11 @@ class Session extends EventEmitter {
   setUSBProtectedClassesHandler() {}
   setUserAgent(ua) {
     this._userAgent = String(ua);
+  }
+  /** Whether what its pages ask of the web is all this process's to ask: a webRequest listener hears of it, or a handler answers it. Their
+   *  windows' own network carries the rest (windows.cjs says it to them, `filtered`). */
+  get _filtersWeb() {
+    return this.webRequest._ofWeb || [...WEB].some((scheme) => this.protocol._handlers.has(scheme));
   }
   /** The session's user agent: the one it was given, else the app's fallback (app.userAgentFallback), as Electron's. */
   getUserAgent() {
@@ -873,6 +902,14 @@ function refusedByPolicy(url, init, sent) {
  *  at its address (a srcdoc's, a blob: worker). Any other is not, one that does not say where it is from included: a page of
  *  the web, a document of no origin (a sandbox, a data: address) whoever made it. */
 const isOwn = (initiator, context) => !!context && !context.opaque && /^(?!(?:https?|data|blob|about|javascript):)[a-z][a-z0-9+.-]*:/i.test(initiator);
+
+/** The origin a page of the app's own scheme asks the web from, as Chromium says it: `app://host` for a standard scheme, `null` for any
+ *  other. None (null) for a file: Electron gives its pages every origin's answers (its fuse grantFileProtocolExtraPrivileges). */
+function ownOrigin(initiator, context) {
+  const [, scheme, host] = (isOwn(initiator, context) && /^([a-z][a-z0-9+.-]*):\/*([^/?#]*)/i.exec(initiator)) || [];
+  if (!scheme || /^file$/i.test(scheme)) return null;
+  return host && schemesWith('standard').includes(scheme.toLowerCase()) ? `${scheme}://${host}`.toLowerCase() : 'null';
+}
 
 /** Why what reads `url` of an app's scheme for a page of `origin` that is not the app's own (`fetches`: its script's fetch) is not
  *  asked for, as the console says it; null when it is (CORS judges the answer then). By the scheme's privileges, each false
@@ -1090,7 +1127,7 @@ async function respondOnce(url, init = {}, redirects = 0) {
   // the answer to allow `null`, a same-origin mode fails.)
   // (`cors`: the origin of a request a redirect sent on under CORS, which holds to its end (Fetch's HTTP-redirect fetch):
   // back at its page's own origin too, and `null` once one other origin sent it to another.)
-  const pageOrigin = init.cors || (context && context.opaque ? 'null' : network.originOf(initiator));
+  const pageOrigin = init.cors || (context && context.opaque ? 'null' : network.originOf(initiator) || (isWeb ? ownOrigin(initiator, context) : null));
   const crossOrigin = !!init.cors || (!!pageOrigin && parsed.origin !== pageOrigin);
   // (What the request is for: a page's fetch its own mode, destination `empty`; a navigation `navigate` (loadPage);
   // a file the page names the mode and destination Blink fetches it with, by its type.)
@@ -1436,6 +1473,30 @@ async function respondOnce(url, init = {}, redirects = 0) {
   return answer;
 }
 
+/**
+ * What a session's listeners say of a WebSocket its page is about to open at `url`, as Chromium asks them before the handshake: the headers they
+ * add or change, null when one cancels it. (They hear of no answer to it: its window makes the handshake.)
+ */
+async function socketAsked(url, context) {
+  const wc = context.webContents;
+  const web = wc.session.webRequest;
+  const network = require('./network.cjs');
+  const origin = context.opaque ? 'null' : network.originOf(context.initiator) || ownOrigin(context.initiator, context) || 'file://';
+  const details = { id: nextRequestId++, url, method: 'GET', referrer: '', timestamp: Date.now(), resourceType: 'webSocket', webContentsId: wc.id, webContents: wc, frame: context.frame || wc.mainFrame };
+  const cancelled = (said) => {
+    if (!said || !said.cancel) return false;
+    web._notify('errorOccurred', { ...details, fromCache: false, error: 'net::ERR_BLOCKED_BY_CLIENT' });
+    return true;
+  };
+  if (cancelled(await web._blocking('beforeRequest', { ...details }))) return null;
+  const own = { Origin: origin, 'User-Agent': wc.getUserAgent() };
+  const sending = await web._blocking('beforeSendHeaders', { ...details, requestHeaders: { ...own } });
+  if (cancelled(sending)) return null;
+  const requestHeaders = sending && sending.requestHeaders && typeof sending.requestHeaders === 'object' ? headerValues(sending.requestHeaders, false) : own;
+  web._notify('sendHeaders', { ...details, requestHeaders: { ...requestHeaders } });
+  return Object.fromEntries(Object.entries(requestHeaders).filter(([name, value]) => own[name] !== value));
+}
+
 /** What the console of a browser says of a page's request that failed: CORS's refusal, or the network's error; on stderr
  * with the address, which `console-message` has as its source, but for its query (`shownText`). */
 function toldFailed(url, { failed, console: why }, context) {
@@ -1620,6 +1681,8 @@ module.exports = {
   cacheSite,
   matchesPattern,
   respond,
+  socketAsked,
+  hearing,
   resolveToFile,
   toldFailed,
   sameSiteOf,

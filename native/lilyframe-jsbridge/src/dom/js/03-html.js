@@ -3193,7 +3193,7 @@
       newObjectURL: () => 'blob:' + ownOrigin() + '/' + systemUUID(),
       matches: (query) => matchMedia(query).matches,
       bytesOf: (base64) => base64ToBytes(base64),
-      networkPage: () => networkPage, activated: () => hasBeenActive, activate: noteActivation,
+      networkPage: () => networkPage, corsPage: () => corsPage, activated: () => hasBeenActive, activate: noteActivation,
       fullscreen: (el) => { el.requestFullscreen().catch(() => {}); },
     });
     for (const name of MEDIA_GLOBALS) {

@@ -285,7 +285,7 @@
     const mode = st.cors === null ? 'no-cors' : 'cors', credentials = st.cors === null ? 'include' : st.cors;
     // (A page from the web asks its app's main process, with CORS too: the bridge's own network hides the piece's place in
     // the file, Content-Range, which few servers expose.)
-    if (!d.networkPage() && netRoute(url, { mode, credentials })) {
+    if (!d.corsPage() && netRoute(url, { mode, credentials })) {
       let head = null;
       const chunks = [];
       let length = 0;

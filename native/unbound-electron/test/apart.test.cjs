@@ -76,13 +76,8 @@ const OURS = {
   'its page': SHEET,
   // (A srcdoc's own address is not its page's here: its `origin` is `null`, it has no storage nor cookies of its own.)
   srcdoc: { ...SHEET, 'document.cookie': 'refused', localStorage: 'refused' },
-  // (Its own address is not its page's here, as a srcdoc's; and it starts no worker.)
-  'about:blank': {
-    ...SHEET,
-    'document.cookie': 'refused',
-    localStorage: 'refused',
-    ...Object.fromEntries(["the site's worker", "a data: worker's", "a blob: worker's", "a data: worker's of a blob: one's", "a blob: worker's of a data: one's"].map((k) => [k, 'refused'])),
-  },
+  // (Its own address is not its page's here, as a srcdoc's.)
+  'about:blank': { ...SHEET, 'document.cookie': 'refused', localStorage: 'refused' },
   // (The page around it reaches it here, and writes it; in Chromium it is of no origin but its own. It reads nothing of the site.)
   'about:blank in a sandboxed srcdoc': NOTHING,
   // (Runs no script here.)

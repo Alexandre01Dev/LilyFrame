@@ -443,6 +443,48 @@ fn an_empty_iframe_gets_its_host_page_once_something_is_in_it() {
     assert_eq!(top.call("__lily_mutations", ""), "[]");
 }
 
+/// What an iframe's script made before its page was one of its own stays its own: a port it holds, a worker it started, which it hears,
+/// posts to and ends.
+#[test]
+fn a_written_page_keeps_the_ports_and_the_workers_it_made() {
+    let top = Page::world("http://a.test/top.html", EMPTY);
+    let f = top.host_id("f");
+    top.eval(
+        r#"globalThis.w = f.contentWindow; globalThis.got = []; w.document.body.innerHTML = '<p>x';
+           w.eval(`const c = new MessageChannel(); c.port1.onmessage = (e) => parent.got.push('port ' + e.data); parent.port = c.port2;
+             globalThis.made = new Worker(URL.createObjectURL(new Blob(["postMessage('first'); onmessage = (e) => postMessage('heard ' + e.data);"])));
+             made.onmessage = (e) => parent.got.push(e.data);`); 0"#,
+    );
+    top.pump();
+    let wait = |child: &Page, until: &str| {
+        for _ in 0..1000 {
+            top.pump();
+            child.pump();
+            if top.eval(until) == "true" {
+                return;
+            }
+        }
+        panic!("{until}: {}", top.eval("got.join()"));
+    };
+    top.call("__lily_mutations", "");
+    let asked = top.asked("frame.blank");
+    let number: i32 = asked[0].split(' ').nth(1).unwrap().parse().unwrap();
+    let child = top.made(number);
+    child.call(
+        "__lily_attach",
+        &format!(
+            "{{\"href\":\"about:blank\",\"viewport\":[200,80,1],\"liveClock\":true,\"goes\":true,\"family\":true,\"frame\":true,\"number\":{number},\"pages\":[0],\"element\":{f},\"ancestors\":[\"http://a.test\"],\
+             \"document\":{{\"i\":0,\"t\":\"#document\",\"c\":[{{\"i\":1,\"t\":\"html\",\"a\":{{}},\"c\":[{{\"i\":2,\"t\":\"head\",\"a\":{{}},\"c\":[]}},{{\"i\":3,\"t\":\"body\",\"a\":{{}},\"c\":[]}}]}}]}}}}"
+        ),
+    );
+    wait(&child, "got.includes('first')");
+    top.eval("w.eval('made.postMessage(1)'); port.postMessage(2); 0");
+    wait(&child, "got.includes('heard 1') && got.includes('port 2')");
+    let workers = |page: &Page| page.within_it(|| workers::children_of(world::World::of(page.js).unwrap()).len());
+    assert_eq!((workers(&top), workers(&child)), (0, 1), "its own, which goes with it");
+    top.eval("w.eval('made.terminate()'); 0");
+}
+
 /// A page around reads how the navigation of its iframe ended: the status its answer came with, 0 where none was told.
 #[test]
 fn a_frames_navigation_says_its_answers_status() {

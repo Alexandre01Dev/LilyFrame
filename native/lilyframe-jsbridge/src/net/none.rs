@@ -19,6 +19,6 @@ pub fn send(req: &Request, _: &Arc<Cancel>, _: &mut dyn FnMut(u64, u64), _: &dyn
     Err(refused(&req.url))
 }
 
-pub fn connect_socket(url: &Url, _: &[String], _: Option<&str>, _: &Policy, _: &Arc<Cancel>, _: &dyn Fn(Option<IpAddr>) -> Result<(), NetError>) -> Result<(Arc<dyn Socket>, String, Option<IpAddr>), NetError> {
+pub fn connect_socket(url: &Url, _: &[String], _: Option<&str>, _: &[(String, String)], _: &Policy, _: &Arc<Cancel>, _: &dyn Fn(Option<IpAddr>) -> Result<(), NetError>) -> Result<(Arc<dyn Socket>, String, Option<IpAddr>), NetError> {
     Err(refused(url))
 }

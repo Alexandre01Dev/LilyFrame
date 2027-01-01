@@ -52,13 +52,16 @@
   // `request`: its mode and credentials. A page from the web's goes there as CORS has it (src/net/cors.rs: checked
   // natively, on the answer) and without credentials only: the bridge's network carries none. One with its cookies, an
   // opaque one, an image's, are its app's main process's, which has its session's cookies and CORS of its own.
+  // Nor does any of a page whose session listens to its requests (webRequest, `protocol.handle('https')`: `page.filtered`): all are its main
+  // process's, which cancels them and changes their headers.
+  const filtered = () => hostCall('page.filtered') === '1';
   function netRoute(url, request = null) {
     // (So is one that outlives its page, and this network with it.)
-    if (networkPage && (request === null || request.mode !== 'cors' || request.credentials === 'include' || request.keepalive)) return false;
+    if (corsPage && (request === null || request.mode !== 'cors' || request.credentials === 'include' || request.keepalive)) return false;
     if (!/^https?:/i.test(url)) return false;
     let origin;
     try { origin = new URL(url).origin; } catch { return false; }
-    return origin !== ownOrigin() && hasCapability('net');
+    return origin !== ownOrigin() && hasCapability('net') && !filtered();
   }
   // A cross-origin http(s) address the host did not serve, 'net' not granted: the error says why.
   function netRefusal(url) {
@@ -67,11 +70,11 @@
     try { origin = new URL(url).origin; } catch { return null; }
     return origin === ownOrigin() ? null : capabilityError('net', `Failed to fetch ${origin}`).message;
   }
-  // What this network is told of where a page from the web asks from, as its script asks: its address, or the one its script
+  // What this network is told of where a page under CORS asks from, as its script asks: its address, or the one its script
   // says instead (`s.referrer`), and by which policy it is said: the request's own, else its page's, which the host knows
   // with what its answer said (`page.says`). src/net/cors.rs judges what goes out.
   function asksFrom(s) {
-    if (!networkPage) return null;
+    if (!corsPage) return null;
     const here = currentURL();
     const from = s.referrer !== undefined && s.referrer !== 'about:client' ? s.referrer : isAbout(here) ? addressOrigin() + '/' : here;
     return { from, policy: hostCall('page.says', s.referrerPolicy || '') || '' };
@@ -126,41 +129,55 @@
     if (netRealmId) hostCall('net.realm.close', String(netRealmId));
   }
 
+  // A response's body that comes: a stream fed as its bytes do. `gone`: its page reads no more of it.
+  function bodyComing(gone) {
+    let controller = null;
+    const told = (f) => { try { f(controller); } catch { /* cancelled, or over */ } };
+    return {
+      stream: new ReadableStream({ start(c) { controller = c; }, cancel: gone }),
+      data: (chunk) => told((c) => c.enqueue(chunk)),
+      end: () => told((c) => c.close()),
+      fail: (e) => told((c) => c.error(e)),
+    };
+  }
+  // The Response of a head that came (`headers`: its pairs), its body to come.
+  function responseComing(ev, stream) {
+    const opaque = ev.type === 'opaque';
+    const response = new Response(null, { status: 200, headers: opaque ? [] : ev.headers });
+    Object.assign(responseState.get(response), { status: ev.status, statusText: ev.statusText, url: opaque ? '' : ev.url, type: ev.type, redirected: ev.redirected });
+    if (stream) bodies.set(response, { bytes: null, used: false, stream });
+    return response;
+  }
   // fetch's network half: a Response as soon as the head is here, its body a stream fed as the bytes come.
   function netFetch(s, bytes, from = asksFrom(s)) {
     const signal = s.signal;
     return new Promise((resolve, reject) => {
-      let id = 0, controller = null, settled = false, finished = false;
+      let id = 0, body = null, settled = false, finished = false;
       const fault = (e) => {
         finished = true;
-        if (!settled) { settled = true; reject(e); } else if (controller) { try { controller.error(e); } catch { /* closed */ } }
+        if (!settled) { settled = true; reject(e); } else if (body) body.fail(e);
       };
       try {
         id = netRequest(s.url, s.method, s.headers, bytes, { redirect: s.redirect, from }, {
           head(ev) {
             if (settled) return;
             settled = true;
-            const response = new Response(null, { status: 200, headers: ev.opaque ? [] : ev.headers });
-            const rs = responseState.get(response);
             if (ev.opaque) {
-              Object.assign(rs, { status: 0, statusText: '', url: '', type: 'opaqueredirect', redirected: false });
-              resolve(response);
+              resolve(responseComing({ headers: [], status: 0, statusText: '', url: '', type: 'opaqueredirect', redirected: false }));
               return;
             }
-            const stream = new ReadableStream({ start(c) { controller = c; }, cancel() { finished = true; netAbort(id); } });
-            Object.assign(rs, { status: ev.status, statusText: ev.statusText, url: ev.url, type: 'cors', redirected: ev.redirected });
-            bodies.set(response, { bytes: null, used: false, stream });
-            resolve(response);
+            body = bodyComing(() => { finished = true; netAbort(id); });
+            resolve(responseComing({ ...ev, type: 'cors' }, body.stream));
           },
-          data(ev, chunk) { if (controller) { try { controller.enqueue(chunk); } catch { /* cancelled */ } } },
-          end() { finished = true; if (controller) { try { controller.close(); } catch { /* cancelled */ } } },
-          // (A page from the web learns nothing more, as in a browser: whether an address of this machine answers.)
-          error(ev) { fault(new TypeError(networkPage ? 'Failed to fetch' : `Failed to fetch: ${ev.message}`)); },
+          data(ev, chunk) { if (body) body.data(chunk); },
+          end() { finished = true; if (body) body.end(); },
+          // (A page under CORS learns nothing more, as in a browser: whether an address of this machine answers.)
+          error(ev) { fault(new TypeError(corsPage ? 'Failed to fetch' : `Failed to fetch: ${ev.message}`)); },
         });
       } catch (e) {
         const why = `Failed to fetch: ${netErrorParts(e)[1]}`;
-        if (networkPage) hostCall('console', ['error', why]);
-        reject(new TypeError(networkPage ? 'Failed to fetch' : why));
+        if (corsPage) hostCall('console', ['error', why]);
+        reject(new TypeError(corsPage ? 'Failed to fetch' : why));
         return;
       }
       abortAlgorithms(signal).push(() => {
@@ -174,8 +191,30 @@
   // XMLHttpRequest's network half (asynchronous only: the bridge never blocks its thread).
   function netXhrSend(xhr, s, bytes) {
     if (!s.async) throw fail('InvalidAccessError', 'A synchronous XMLHttpRequest to the network is not supported: the bridge never blocks its thread.');
+    const on = xhrComing(xhr, s, bytes ? bytes.length : 0);
+    fireEvent(xhr, on.progress('loadstart', 0, 0));
+    if (on.uploads) fireEvent(xhr.upload, on.progress('loadstart', 0, bytes.length));
+    let id;
+    try {
+      id = netRequest(s.url, s.method, s.headers, bytes, { upload: on.uploads, from: asksFrom(s) }, on);
+    } catch (e) {
+      queueTask(() => on.fault('error'));
+      return;
+    }
+    s.netId = id;
+    if (xhr.timeout > 0) {
+      s.netTimer = addInternalTimer(() => {
+        s.netTimer = 0;
+        if (s.readyState === 4 || s.aborted || s.netId !== id) return;
+        netAbort(id);
+        on.fault('timeout');
+      }, xhr.timeout);
+    }
+  }
+  // What an XMLHttpRequest does of an answer that comes in pieces, the network's or the host's (07-window.js): the events of its states, its
+  // bytes kept as they came. `sending`: the bytes it sends, its upload's events with them.
+  function xhrComing(xhr, s, sending) {
     const upload = xhr.upload;
-    const sending = bytes ? bytes.length : 0;
     let uploadDone = sending === 0;
     // (What came is joined when the page reads it, not at each arrival: a download of many megabytes was copied whole
     // at every chunk of it.)
@@ -199,62 +238,46 @@
       fireEvent(xhr, progress(type, 0, 0));
       fireEvent(xhr, progress('loadend', 0, 0));
     };
-    fireEvent(xhr, progress('loadstart', 0, 0));
-    if (!uploadDone) fireEvent(upload, progress('loadstart', 0, sending));
-    let id;
-    try {
-      id = netRequest(s.url, s.method, s.headers, bytes, { upload: !uploadDone, from: asksFrom(s) }, {
-        upload(ev) { if (!uploadDone && ev.loaded < ev.total) fireEvent(upload, progress('progress', ev.loaded, ev.total)); },
-        head(ev) {
-          if (s.aborted) return;
-          finishUpload('load');
-          const headers = {};
-          for (const [k, v] of ev.headers) headers[k] = k in headers ? headers[k] + ', ' + v : v;
-          total = Number(headers['content-length']) || 0;
-          Object.assign(s, { status: ev.status, statusText: ev.statusText, responseHeaders: headers, url: ev.url, readyState: 2 });
-          fireEvent(xhr, new Event('readystatechange'));
-        },
-        data(ev, chunk) {
-          if (s.aborted) return;
-          chunks.push(chunk);
-          loaded += chunk.length;
-          s.parts = chunks;
-          s.readyState = 3;
-          // At most every 50 ms or so, as the standard has it (process body chunk).
-          const now = Date.now();
-          if (now - toldAt < 50) return;
-          toldAt = now;
-          told = loaded;
-          fireEvent(xhr, new Event('readystatechange'));
-          fireEvent(xhr, progress('progress', loaded, total));
-        },
-        end() {
-          if (s.aborted) return;
-          stopTimer();
-          s.netId = 0;
-          s.parts = chunks;
-          if (told < loaded) fireEvent(xhr, progress('progress', loaded, total));
-          if (s.aborted || s.parts !== chunks) return;
-          s.readyState = 4;
-          fireEvent(xhr, new Event('readystatechange'));
-          fireEvent(xhr, progress('load', loaded, total));
-          fireEvent(xhr, progress('loadend', loaded, total));
-        },
-        error() { if (!s.aborted) fault('error'); },
-      });
-    } catch (e) {
-      queueTask(() => fault('error'));
-      return;
-    }
-    s.netId = id;
-    if (xhr.timeout > 0) {
-      s.netTimer = addInternalTimer(() => {
-        s.netTimer = 0;
-        if (s.readyState === 4 || s.aborted || s.netId !== id) return;
-        netAbort(id);
-        fault('timeout');
-      }, xhr.timeout);
-    }
+    return {
+      uploads: !uploadDone, progress, fault,
+      upload(ev) { if (!uploadDone && ev.loaded < ev.total) fireEvent(upload, progress('progress', ev.loaded, ev.total)); },
+      head(ev) {
+        if (s.aborted) return;
+        finishUpload('load');
+        const headers = {};
+        for (const [k, v] of ev.headers) headers[k] = k in headers ? headers[k] + ', ' + v : v;
+        total = Number(headers['content-length']) || 0;
+        Object.assign(s, { status: ev.status, statusText: ev.statusText, responseHeaders: headers, url: ev.url, readyState: 2 });
+        fireEvent(xhr, new Event('readystatechange'));
+      },
+      data(ev, chunk) {
+        if (s.aborted) return;
+        chunks.push(chunk);
+        loaded += chunk.length;
+        s.parts = chunks;
+        s.readyState = 3;
+        // At most every 50 ms or so, as the standard has it (process body chunk).
+        const now = Date.now();
+        if (now - toldAt < 50) return;
+        toldAt = now;
+        told = loaded;
+        fireEvent(xhr, new Event('readystatechange'));
+        fireEvent(xhr, progress('progress', loaded, total));
+      },
+      end() {
+        if (s.aborted) return;
+        stopTimer();
+        s.netId = 0;
+        s.parts = chunks;
+        if (told < loaded) fireEvent(xhr, progress('progress', loaded, total));
+        if (s.aborted || s.parts !== chunks) return;
+        s.readyState = 4;
+        fireEvent(xhr, new Event('readystatechange'));
+        fireEvent(xhr, progress('load', loaded, total));
+        fireEvent(xhr, progress('loadend', loaded, total));
+      },
+      error() { if (!s.aborted) fault('error'); },
+    };
   }
 
   // ---- WebSocket. ----
@@ -281,16 +304,12 @@
       if (new Set(list).size !== list.length) throw fail('SyntaxError', "Failed to construct 'WebSocket': The subprotocols contain duplicates.");
       const where = `${u.protocol}//${u.host}`;
       requireCapability('net', `new WebSocket('${where}')`);
-      let id;
-      try {
-        id = +hostCall('net.ws.open', JSON.stringify({ realm: netRealm(), url: u.href, protocols: list, secure: pageSecure(), origin: ownOrigin() }));
-      } catch (e) {
-        const [name, message] = netErrorParts(e);
-        throw fail(name === 'NetworkError' ? 'SecurityError' : name, `Failed to construct 'WebSocket': ${message}`);
-      }
-      const st = { id, url: u.href, origin: where, readyState: 0, protocol: '', binaryType: 'blob', buffered: 0, failed: false };
-      socketStates.set(this, st);
-      netHandlers.set(id, (ev, payload) => {
+      const st = { id: 0, url: u.href, origin: where, readyState: 0, protocol: '', binaryType: 'blob', buffered: 0, failed: false };
+      const opens = (headers) => {
+        st.id = +hostCall('net.ws.open', JSON.stringify({ realm: netRealm(), url: u.href, protocols: list, secure: pageSecure(), origin: ownOrigin(), headers }));
+        netHandlers.set(st.id, happens);
+      };
+      const happens = (ev, payload) => {
         switch (ev.e) {
           case 'open':
             if (st.readyState !== 0) return;
@@ -313,13 +332,31 @@
             fireEvent(this, new Event('error'));
             return;
           case 'close':
-            netHandlers.delete(id);
+            netHandlers.delete(st.id);
             if (st.closedWhileConnecting && !st.failed) fireEvent(this, new Event('error'));
             st.readyState = 3;
             fireEvent(this, new CloseEventClass('close', { wasClean: !!ev.clean, code: ev.code, reason: ev.reason || '' }));
             return;
         }
-      });
+      };
+      if (filtered()) {
+        // (Its session's listeners first: whether it goes, and with which headers.)
+        const lost = () => { happens({ e: 'error' }); happens({ e: 'close', code: 1006 }); };
+        const asked = (r) => {
+          if (st.readyState !== 0 || !r || r.status !== 101) { lost(); return; }
+          try { opens(Object.entries(r.headers || {})); } catch (e) { hostCall('console', ['error', `WebSocket connection to '${u.href}' failed: ${netErrorParts(e)[1]}`]); lost(); }
+        };
+        const request = { url: u.href, method: 'GET', headers: {}, body: null, socket: true };
+        if (!hostRequestLater(request, asked)) queueTask(() => asked(hostJson('fetch', request)));
+      } else {
+        try {
+          opens([]);
+        } catch (e) {
+          const [name, message] = netErrorParts(e);
+          throw fail(name === 'NetworkError' ? 'SecurityError' : name, `Failed to construct 'WebSocket': ${message}`);
+        }
+      }
+      socketStates.set(this, st);
     }
     get url() { return socketOf(this).url; }
     get readyState() { return socketOf(this).readyState; }

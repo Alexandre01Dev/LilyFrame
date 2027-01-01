@@ -136,7 +136,12 @@ impl Hub {
         let mut wakers = self.wakers.lock().unwrap_or_else(|e| e.into_inner());
         match waker {
             Some(w) => {
-                wakers.insert(world, w);
+                wakers.insert(world, w.clone());
+                // (What came for it before it could be woken.)
+                drop(wakers);
+                if self.pending_for(world) > 0 {
+                    w();
+                }
             }
             None => {
                 wakers.remove(&world);
@@ -173,6 +178,19 @@ impl Hub {
     pub fn others_and_bytes(&self, world: u64) -> (usize, usize) {
         let inner = self.inner.lock().unwrap();
         (inner.ports.values().filter(|p| p.owner.is_none_or(|o| o.0 != world)).count(), inner.bytes)
+    }
+
+    /// Realm `realm` of one of the worlds `from` is a page of its own from now on, world `to`: its ports are that one's, and what waits for
+    /// them. (An iframe's empty page that its page wrote in: a worker its script had made was never heard.)
+    pub fn moves(&self, realm: i32, from: &[u64], to: u64) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        for port in inner.ports.values_mut() {
+            for owner in [&mut port.owner, &mut port.giver].into_iter().flatten() {
+                if owner.1 == realm && from.contains(&owner.0) {
+                    owner.0 = to;
+                }
+            }
+        }
     }
 
     /// Every port a world's realms own closed, and what waits for them dropped (the world is gone).

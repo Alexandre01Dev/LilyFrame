@@ -336,6 +336,21 @@ fn find(world: &World, realm: i32, id: &str) -> Option<Arc<Link>> {
     world.slot::<Workers>().children.borrow().iter().find(|c| c.id == id && c.realm == realm).map(|c| c.link.clone())
 }
 
+/// The workers realm `realm` made, of one of the worlds `from`, are world `to`'s from now on (`Hub::moves`): it ends them as it goes.
+/// Their requests of the host stay those of the world that started them, its page's.
+pub(crate) fn moves(realm: i32, from: &[&World], to: &World) {
+    for world in from {
+        let Some(workers) = world.slot_if_made::<Workers>() else { continue };
+        let made: Vec<Child> = {
+            let mut children = workers.children.borrow_mut();
+            let (gone, stay) = children.drain(..).partition(|c| c.realm == realm);
+            *children = stay;
+            gone
+        };
+        to.slot::<Workers>().children.borrow_mut().extend(made);
+    }
+}
+
 /// The workers of a world: each one's id and the realm that made it (tests).
 #[cfg(test)]
 pub(crate) fn children_of(world: &World) -> Vec<(u64, i32)> {

@@ -59,6 +59,8 @@ pub const INIT: u8 = 4;
 pub const FILE: u8 = 9;
 /// Files of `FILE` the main process has written: `[[path, number], ...]`.
 pub const WRITTEN: u8 = 10;
+/// Whether the page's session listens to requests of the web (one byte, 0 or 1): said again when that changes (`Link::filtered`).
+pub const FILTERED: u8 = 11;
 /// Frame kinds, window to main process.
 pub const HELLO: u8 = 0;
 pub const FROM_PAGE: u8 = 1;
@@ -96,6 +98,8 @@ pub struct Init {
     pub network: bool,
     /// The app turned its window's web security off (`webPreferences.webSecurity: false`): no CORS for its page.
     pub no_web_security: bool,
+    /// Its session listens to requests of the web, as it starts (`Link::filtered`).
+    pub filtered: bool,
     /// The page's user agent (its webContents' as the main process says it: the one set on it, its session's, or
     /// `app.userAgentFallback`), navigator's in the page; none from an older main process.
     pub user_agent: Option<String>,
@@ -112,6 +116,21 @@ pub struct Init {
     pub root: String,
 }
 
+/// How a request takes its answer's body: in its text, as bytes beside it once all are there, or as they come (`Later::take_piece`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Takes {
+    Text,
+    Bytes,
+    Pieces,
+}
+
+/// A body asked for in pieces: what came since the last time, and whether it is over (false: it failed midway).
+#[derive(Default)]
+struct Arriving {
+    bytes: Vec<u8>,
+    over: Option<bool>,
+}
+
 #[derive(Default)]
 struct State {
     /// The page's messages from the main process, each a JSON value as the main process wrote it.
@@ -122,9 +141,11 @@ struct State {
     replies: HashMap<u64, String>,
     /// The bodies of the answers that came as bytes, whole, by id, beside their texts in `replies`.
     bodies: HashMap<u64, Vec<u8>>,
-    /// The requests sent and not answered yet, by id, and whether each asked for its body beside its text
-    /// (`REPLY_BYTES`): an answer to none of them is dropped as it comes.
-    waiting: HashMap<u64, bool>,
+    /// The requests sent and not answered yet (to its end, for one in pieces), by id, and how each takes its body: an answer to none of
+    /// them is dropped as it comes.
+    waiting: HashMap<u64, Takes>,
+    /// What came and was not taken of the bodies asked for in pieces (`Takes::Pieces`), by id, from their start to their end.
+    arriving: HashMap<u64, Arriving>,
     /// Requests answered later whose asker went before their answer (`Later` dropped): their answers are dropped as
     /// they come, never kept.
     abandoned: HashSet<u64>,
@@ -157,6 +178,9 @@ struct Link {
     says: AtomicU8,
     /// Its page paints no canvas where it has no background (`set_clear_page`).
     clear: AtomicBool,
+    /// Its session listens to requests of the web (webRequest, `protocol.handle('https')`): every one of its page is the main process's,
+    /// which lets it go, cancels it or changes it.
+    filtered: AtomicBool,
     /// Ends the connection (a page's, when the window drops the page); None for streams that cannot say.
     closer: Option<Closer>,
 }
@@ -437,7 +461,7 @@ pub fn ask_frame(url: &str, name: &str, opaque: bool, policy: u8) -> Result<Comi
     }
     let parent = current_frame().map_or(0, |f| f.id);
     let link = link().ok_or("no main process")?;
-    let id = send_request(&link, &frame_load_request(url, name, parent, opaque, apart(), word_of(policy)), false).ok_or("the main process is gone")?;
+    let id = send_request(&link, &frame_load_request(url, name, parent, opaque, apart(), word_of(policy)), Takes::Text).ok_or("the main process is gone")?;
     Ok(ComingFrame { link, id, taken: false })
 }
 
@@ -453,7 +477,7 @@ pub(crate) fn send_frame(url: &str, name: &str, opaque: bool, policy: u8, into: 
     let mut ask = frame_load_request(url, name, parent, opaque, apart(), if go.record { word_of(policy) } else { "" });
     ask.pop();
     ask.push_str(&format!(",\"into\":{into}{}}}", going_fields(go)));
-    let id = send_request(&link, &ask, false).ok_or("the main process is gone")?;
+    let id = send_request(&link, &ask, Takes::Text).ok_or("the main process is gone")?;
     Ok(ComingFrame { link, id, taken: false })
 }
 
@@ -828,6 +852,7 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
                 }
                 let root = page_on_disk(json.get("disk"), network);
                 let no_web_security = json.get("noWebSecurity").and_then(|n| n.boolean()).unwrap_or(false);
+                let filtered = json.get("filtered").and_then(|n| n.boolean()).unwrap_or(false);
                 let referrer = json.get("referrer").and_then(|r| r.str()).unwrap_or_default().to_owned();
                 let policy = answers_policy(&json);
                 let policies = answers_policies(&json);
@@ -837,7 +862,7 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
                 if let Some(dark) = json.get("colorScheme").and_then(|s| s.str()).and_then(color_scheme) {
                     crate::set_color_scheme(dark);
                 }
-                break Init { text, preload, url, standard_schemes, secure_schemes, zoom, network, no_web_security, user_agent, referrer, policy, policies, locale, root };
+                break Init { text, preload, url, standard_schemes, secure_schemes, zoom, network, no_web_security, filtered, user_agent, referrer, policy, policies, locale, root };
             }
             Some((FILE, body)) => file_came(body),
             Some((kind, _)) => return Err(format!("electron: frame of kind {kind} before INIT")),
@@ -848,6 +873,7 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
         writer: Mutex::new(writer),
         state: Mutex::new(State::default()),
         answered: Condvar::new(),
+        filtered: AtomicBool::new(init.filtered),
         init,
         next_request: AtomicU64::new(1),
         files: Mutex::new(HashMap::new()),
@@ -940,6 +966,9 @@ fn page_schemes_of(init: &Init, href: &str) -> String {
     } else if init.network && scheme.is_some_and(|s| matches!(s.as_str(), "about" | "data")) {
         // (A srcdoc's or a data: URL's document in it: what it names is asked of the main process too, in the same words.)
         out.push_str(",\"ofNetwork\":true");
+    } else if !init.no_web_security && own_scheme(href) {
+        // (A page of the app's own scheme is held to CORS as one of the web is; Chromium holds a file to none, in an Electron app.)
+        out.push_str(&format!(",\"corsOrigin\":{}", crate::json::quote(&own_origin(init, href))));
     }
     // (Its webContents' user agent, navigator's: a Chromium renderer takes its frame's at commit, an iframe's included.)
     if let Some(agent) = &init.user_agent {
@@ -1005,6 +1034,28 @@ fn asked_name(name: &str) -> Cow<'_, str> {
         },
         _ => name.into(),
     }
+}
+
+/// The origin of an address of the app's own scheme: `app://host` for a standard one, opaque (`null`) for any other.
+fn own_origin(init: &Init, href: &str) -> String {
+    let (scheme, rest) = href.trim().split_once(':').unwrap_or_default();
+    let scheme = scheme.to_ascii_lowercase();
+    let host = rest.trim_start_matches('/').split(['/', '?', '#']).next().unwrap_or_default();
+    if init.standard_schemes.contains(&scheme) && !host.is_empty() { format!("{scheme}://{}", host.to_ascii_lowercase()) } else { "null".into() }
+}
+
+/// Whether the page's session listens to requests of the web (`FILTERED`).
+pub fn filtered() -> bool {
+    link().is_some_and(|l| l.filtered.load(Ordering::SeqCst))
+}
+
+/// Whether what the page itself asks of `url` (its scripts, its pictures, its films; not its iframes) is the main process's to answer:
+/// what `answers` says, and an address of the web where its session listens, or where its page is of the app's own scheme, under CORS.
+pub fn asked(url: &str) -> bool {
+    answers(url)
+        || web_address(url)
+            && current_frame().is_none()
+            && link().is_some_and(|l| l.filtered.load(Ordering::SeqCst) || !l.init.no_web_security && l.init.url.as_deref().is_some_and(own_scheme))
 }
 
 /// Whether the main process answers `url` for this window: an address of the app's own scheme, and, for a page from
@@ -1134,7 +1185,7 @@ pub fn scheme_file(url: &str) -> Option<String> {
     let ahead = link.ahead.lock().unwrap_or_else(|e| e.into_inner()).remove(&*kept);
     let answer = match ahead {
         Some(id) => wait_reply(&link, id)?,
-        None => wait_reply(&link, send_request(&link, &protocol_request(url), false)?)?,
+        None => wait_reply(&link, send_request(&link, &protocol_request(url), Takes::Text)?)?,
     };
     let file = file_for(&link, &kept, &answer);
     remember_file(&link, &kept, file.clone());
@@ -1358,7 +1409,7 @@ pub fn scheme_file_ahead(url: &str) {
             return;
         }
     }
-    if let Some(id) = send_request(&link, &protocol_request(url), false) {
+    if let Some(id) = send_request(&link, &protocol_request(url), Takes::Text) {
         ahead.insert(kept.to_owned(), id);
     }
 }
@@ -1436,7 +1487,7 @@ fn picture_of(link: &Link, url: &str) -> PictureAnswer {
     let id = match ahead.get(kept) {
         Some(&id) => id,
         None => {
-            let Some(id) = send_request(link, &protocol_request(url), false) else { return PictureAnswer::Known(None) };
+            let Some(id) = send_request(link, &protocol_request(url), Takes::Text) else { return PictureAnswer::Known(None) };
             ahead.insert(kept.to_owned(), id);
             id
         }
@@ -1571,6 +1622,10 @@ fn read_loop(link: Arc<Link>, mut reader: Box<dyn Read + Send>) {
                 files_written(&body);
                 continue;
             }
+            FILTERED => {
+                link.filtered.store(body.first() != Some(&0), Ordering::SeqCst);
+                continue;
+            }
             REPLY if body.len() >= 8 => {
                 let id = u64::from_le_bytes(body[..8].try_into().unwrap_or_default());
                 answered(&link, id, String::from_utf8_lossy(&body[8..]).into_owned(), None);
@@ -1663,6 +1718,9 @@ fn take_body_frame(link: &Link, frame: &mut std::io::Take<&mut dyn Read>, kind: 
         let state = link.state.lock().unwrap_or_else(|e| e.into_inner());
         (state.waiting.get(&id).copied(), state.abandoned.contains(&id))
     };
+    if asked == Some(Takes::Pieces) && kind != REPLY_BYTES {
+        return if forgotten && kind != REPLY_END { Ok(()) } else { take_piece_frame(link, frame, kind, id) };
+    }
     let failed = |coming: &mut Coming| {
         coming.remove(&id);
         answered(link, id, "null".into(), None);
@@ -1672,7 +1730,7 @@ fn take_body_frame(link: &Link, frame: &mut std::io::Take<&mut dyn Read>, kind: 
         let length = number(frame, 4)?;
         let expected = if kind == REPLY_START { number(frame, 4)? } else { Some(0) };
         let (Some(length), Some(expected)) = (length, expected) else { return failed(coming) };
-        if asked != Some(true) || length > frame.limit() || coming.contains_key(&id) {
+        if !matches!(asked, Some(Takes::Bytes | Takes::Pieces)) || length > frame.limit() || coming.contains_key(&id) {
             return failed(coming);
         }
         let mut text = vec![0u8; length as usize];
@@ -1707,6 +1765,59 @@ fn take_body_frame(link: &Link, frame: &mut std::io::Take<&mut dyn Read>, kind: 
             None => {}
         }
     }
+    Ok(())
+}
+
+/// A frame of an answer whose asker takes the body as it comes: its text at once, then each piece, which it is woken for.
+fn take_piece_frame(link: &Link, frame: &mut std::io::Take<&mut dyn Read>, kind: u8, id: u64) -> std::io::Result<()> {
+    let locked = || link.state.lock().unwrap_or_else(|e| e.into_inner());
+    match kind {
+        REPLY_START => {
+            let (length, _) = (number(frame, 4)?, number(frame, 4)?);
+            let Some(length) = length.filter(|n| *n <= frame.limit() && !locked().arriving.contains_key(&id)) else {
+                locked().arriving.remove(&id);
+                answered(link, id, "null".into(), None);
+                return Ok(());
+            };
+            let mut text = vec![0u8; length as usize];
+            frame.read_exact(&mut text)?;
+            let mut state = locked();
+            state.arriving.insert(id, Arriving::default());
+            state.replies.insert(id, String::from_utf8_lossy(&text).into_owned());
+        }
+        REPLY_PIECE => {
+            let size = frame.limit() as usize;
+            let room = locked().arriving.get(&id).is_some_and(|a| a.over.is_none() && a.bytes.len() + size <= MAX_BODY);
+            let mut bytes = Vec::new();
+            let read = room && bytes.try_reserve_exact(size).is_ok();
+            if read {
+                bytes.resize(size, 0);
+                frame.read_exact(&mut bytes)?;
+            }
+            let mut state = locked();
+            let Some(arriving) = state.arriving.get_mut(&id) else { return Ok(()) };
+            if !read {
+                arriving.over = Some(false);
+            } else if arriving.bytes.is_empty() {
+                arriving.bytes = bytes;
+            } else {
+                arriving.bytes.append(&mut bytes);
+            }
+        }
+        _ => {
+            let whole = number(frame, 1)? == Some(1);
+            let mut state = locked();
+            let Some(arriving) = state.arriving.get_mut(&id) else {
+                drop(state);
+                answered(link, id, "null".into(), None);
+                return Ok(());
+            };
+            arriving.over = arriving.over.or(Some(whole));
+            state.waiting.remove(&id);
+        }
+    }
+    link.answered.notify_all();
+    crate::plugins::wake();
     Ok(())
 }
 
@@ -1748,20 +1859,19 @@ pub fn send_event(json: &str) -> bool {
 /// None when the connection ended or the main process did not answer in time.
 pub fn request(json: &str) -> Option<String> {
     let link = link()?;
-    let id = send_request(&link, json, false)?;
+    let id = send_request(&link, json, Takes::Text)?;
     wait_reply(&link, id)
 }
 
 /// Sends the request `json` on `link`: its id, None when it could not be sent.
-/// `raw`: its answer may come with its body beside it (`REPLY_BYTES`).
-fn send_request(link: &Link, json: &str, raw: bool) -> Option<u64> {
+fn send_request(link: &Link, json: &str, takes: Takes) -> Option<u64> {
     let id = link.next_request.fetch_add(1, Ordering::Relaxed);
     let mut body = Vec::with_capacity(8 + json.len());
     body.extend_from_slice(&id.to_le_bytes());
     body.extend_from_slice(json.as_bytes());
     // (Before it is sent: its answer may come before this thread goes on.)
     let waiting = |f: &dyn Fn(&mut State)| f(&mut link.state.lock().unwrap_or_else(|e| e.into_inner()));
-    waiting(&|state| drop(state.waiting.insert(id, raw)));
+    waiting(&|state| drop(state.waiting.insert(id, takes)));
     if !send_on(link, REQUEST, &body) {
         waiting(&|state| drop(state.waiting.remove(&id)));
         return None;
@@ -1777,8 +1887,8 @@ pub struct Later {
     link: Arc<Link>,
     id: u64,
     taken: bool,
-    /// It asked for its body as bytes (`REPLY_BYTES`).
-    raw: bool,
+    /// How it asked for its body.
+    takes: Takes,
     /// The address asked, kept when tracing images (`images::trace_images`) for the answer's line.
     pub traced: Option<String>,
     /// The address an image's bytes are kept under for the page (`images::keep_answered_image`), its script told its size
@@ -1811,6 +1921,54 @@ impl Later {
     }
 }
 
+/// What came of an answer taken as it comes since the last time.
+pub struct Piece {
+    /// The answer's text, the first time: none when it never will come.
+    pub head: Option<Option<String>>,
+    pub bytes: Vec<u8>,
+    /// Its body is over: whole, or it failed midway.
+    pub over: Option<bool>,
+}
+
+impl Later {
+    /// Whether its body is taken as it comes (`protocol_fetch_pieces_later`).
+    pub fn in_pieces(&self) -> bool {
+        self.takes == Takes::Pieces
+    }
+
+    /// What came of it since the last time, None for nothing: its text, then its body as it comes, to its end.
+    pub fn take_piece(&mut self) -> Option<Piece> {
+        if self.taken {
+            return None;
+        }
+        let mut locked = self.link.state.lock().unwrap_or_else(|e| e.into_inner());
+        let state = &mut *locked;
+        let closed = state.closed;
+        let text = state.replies.remove(&self.id);
+        let piece = match state.arriving.get_mut(&self.id) {
+            Some(arriving) => Piece { head: text.map(Some), bytes: std::mem::take(&mut arriving.bytes), over: arriving.over },
+            // (Answered without a body, or with all of it at once.)
+            None if text.is_some() => Piece { head: Some(text), bytes: state.bodies.remove(&self.id).unwrap_or_default(), over: Some(true) },
+            None if closed => Piece { head: Some(None), bytes: Vec::new(), over: Some(false) },
+            None => return None,
+        };
+        let over = piece.over.or(closed.then_some(false));
+        if over.is_some() {
+            state.arriving.remove(&self.id);
+            self.taken = true;
+            // (Over here before its end came, larger than is kept: the rest is nobody's.)
+            if !closed && state.waiting.contains_key(&self.id) {
+                state.abandoned.insert(self.id);
+                drop(locked);
+                send_on(&self.link, FORGET, &self.id.to_le_bytes());
+            }
+        } else if piece.head.is_none() && piece.bytes.is_empty() {
+            return None;
+        }
+        Some(Piece { over, ..piece })
+    }
+}
+
 impl Drop for Later {
     fn drop(&mut self) {
         if self.taken {
@@ -1818,11 +1976,13 @@ impl Drop for Later {
         }
         let mut state = self.link.state.lock().unwrap_or_else(|e| e.into_inner());
         state.bodies.remove(&self.id);
-        if state.replies.remove(&self.id).is_none() && !state.closed {
+        state.arriving.remove(&self.id);
+        state.replies.remove(&self.id);
+        if state.waiting.contains_key(&self.id) && !state.closed {
             state.abandoned.insert(self.id);
             drop(state);
             // (Aborted, as a renderer's: the rest of a long download is not asked of the network for nobody.)
-            if self.raw {
+            if self.takes != Takes::Text {
                 send_on(&self.link, FORGET, &self.id.to_le_bytes());
             }
         }
@@ -1834,21 +1994,26 @@ impl Drop for Later {
 /// answer, the whole window with them: Claude's sign-in challenge (an iframe from the web, its pictures fetched one at a
 /// time) took a click 5 to 10 s later. None when it could not be sent (no link; the connection gone).
 pub fn protocol_fetch_later(request_json: &str) -> Option<Later> {
-    later(request_json, false)
+    later(request_json, Takes::Text)
 }
 
 /// `protocol_fetch_later`, the answer's body given as it is (`Later::take_raw`), not in base64 inside its text: a film's
 /// pieces, 12 MB for 20 s of 1080p, cost some 50 instructions a byte in each of the two processes. (An answer without a
 /// body, or one of an older main process, comes as any other's.)
 pub fn protocol_fetch_raw_later(request_json: &str) -> Option<Later> {
-    later(request_json, true)
+    later(request_json, Takes::Bytes)
 }
 
-fn later(request_json: &str, raw: bool) -> Option<Later> {
+/// `protocol_fetch_raw_later`, its body taken as it comes (`Later::take_piece`): a page reads what is written to it as it is written.
+pub fn protocol_fetch_pieces_later(request_json: &str) -> Option<Later> {
+    later(request_json, Takes::Pieces)
+}
+
+fn later(request_json: &str, takes: Takes) -> Option<Later> {
     let link = link()?;
-    let how = if raw { "\"raw\":true," } else { "" };
-    let id = send_request(&link, &format!("{{\"t\":\"protocol-fetch\",{how}\"request\":{request_json}{}{}}}", frame_member(), policy_member(said())), raw)?;
-    Some(Later { link, id, taken: false, raw, traced: None, keep: None, image: None })
+    let how = if takes != Takes::Text { "\"raw\":true," } else { "" };
+    let id = send_request(&link, &format!("{{\"t\":\"protocol-fetch\",{how}\"request\":{request_json}{}{}}}", frame_member(), policy_member(said())), takes)?;
+    Some(Later { link, id, taken: false, takes, traced: None, keep: None, image: None })
 }
 
 /// The main process's commands for the window (or the page `with_page` names) since the last call, in order.
@@ -2078,12 +2243,14 @@ mod tests {
     /// uses crypto.subtle); nothing when the app registered none, and no secure context for a page of another scheme.
     #[test]
     fn a_page_is_told_the_privileged_schemes() {
-        let init = Init { standard_schemes: vec!["app-std".into()], secure_schemes: vec!["app-std".into(), "app-sec".into()], ..Init::default() };
+        // (Without web security, which would say their origins too: `a_page_of_an_own_scheme_is_told_its_origin`.)
+        let apart = Init { no_web_security: true, ..Init::default() };
+        let init = Init { standard_schemes: vec!["app-std".into()], secure_schemes: vec!["app-std".into(), "app-sec".into()], ..apart.clone() };
         assert_eq!(page_schemes_of(&init, "app-std://app/channels/me"), r#","standardSchemes":["app-std"],"secureContext":true"#);
         assert_eq!(page_schemes_of(&init, "APP-SEC://x/"), r#","standardSchemes":["app-std"],"secureContext":true"#);
         assert_eq!(page_schemes_of(&init, "app-other://x/"), r#","standardSchemes":["app-std"]"#);
         assert_eq!(page_schemes_of(&init, "http://app-std/"), r#","standardSchemes":["app-std"]"#);
-        assert_eq!(page_schemes_of(&Init::default(), "app-std://app/"), "");
+        assert_eq!(page_schemes_of(&apart, "app-std://app/"), "");
     }
 
     /// The page is told its webContents' user agent (INIT's `userAgent`), navigator's, whatever its address (an iframe's
@@ -2111,12 +2278,38 @@ mod tests {
         let init = Init { network: true, ..Init::default() };
         assert_eq!(page_schemes_of(&init, "https://claude.ai/new"), r#","network":true"#);
         assert_eq!(page_schemes_of(&init, "HTTP://127.0.0.1:8080/"), r#","network":true"#);
-        assert_eq!(page_schemes_of(&init, "app-x://h/"), "");
+        assert_eq!(page_schemes_of(&init, "file:///a/app.html"), "");
         assert_eq!(page_schemes_of(&Init::default(), "https://claude.ai/"), "");
         let init = Init { no_web_security: true, ..init };
         assert_eq!(page_schemes_of(&init, "https://claude.ai/new"), r#","network":true,"noWebSecurity":true"#);
         assert_eq!(page_schemes_of(&init, "app-x://h/"), "");
         assert!(web_address(" https://x/") && web_address("http:x") && !web_address("app://x") && !web_address("/a.js") && !web_address("httpx://y"));
+    }
+
+    /// A page of the app's own scheme is held to CORS, its origin its host's where the scheme is standard; a file is not, nor any page of a
+    /// window without web security. What the page asks of the web is then the main process's, as where its session listens.
+    #[test]
+    fn a_page_of_an_own_scheme_is_told_its_origin() {
+        let init = Init { standard_schemes: vec!["app-x".into()], ..Init::default() };
+        assert_eq!(page_schemes_of(&init, "App-X://Host/a?b#c"), r#","standardSchemes":["app-x"],"corsOrigin":"app-x://host""#);
+        assert_eq!(page_schemes_of(&init, "app-x:host"), r#","standardSchemes":["app-x"],"corsOrigin":"app-x://host""#);
+        assert_eq!(page_schemes_of(&init, "app-y://host/"), r#","standardSchemes":["app-x"],"corsOrigin":"null""#);
+        assert_eq!(page_schemes_of(&init, "file:///a/b.html"), r#","standardSchemes":["app-x"]"#);
+        assert_eq!(page_schemes_of(&Init { no_web_security: true, ..init }, "app-x://host/"), r#","standardSchemes":["app-x"]"#);
+        let asks = |said: &str| {
+            let mut frames = Vec::new();
+            write_frame(&mut frames, INIT, said.as_bytes()).unwrap();
+            let link = handshake(&mut std::io::Cursor::new(frames), Box::new(std::io::sink()), "t", 1, None).unwrap();
+            pages().push((9401, link));
+            let asks = with_page(9401, || (asked("https://api.test/"), asked("file:///a"), answers("https://api.test/"), filtered()));
+            drop_page(9401);
+            asks
+        };
+        assert_eq!(asks(r#"{"url":"file:///a/b.html"}"#), (false, false, false, false));
+        assert_eq!(asks(r#"{"url":"file:///a/b.html","filtered":true}"#), (true, false, false, true));
+        assert_eq!(asks(r#"{"url":"app-x://host/"}"#), (true, false, false, false));
+        assert_eq!(asks(r#"{"url":"app-x://host/","noWebSecurity":true}"#), (false, false, false, false));
+        assert_eq!(asks(r#"{"url":"https://a.test/","network":true}"#), (true, false, true, false));
     }
 
     /// A page from the web is told what it is held to: its answer's policies, an iframe's its own answer's; a page with no answer
@@ -2557,6 +2750,93 @@ mod tests {
         assert!(state.replies.is_empty() && state.bodies.is_empty() && state.abandoned.is_empty(), "nothing kept");
         drop(state);
         drop_page(9304);
+    }
+
+    /// A body its asker takes as it comes (`protocol_fetch_pieces_later`): its text once it starts, each piece as it is there, its end, which
+    /// says whether it is whole; one answered at once, or not at all. One its asker left half way is said to the main process, and leaves nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_body_is_taken_as_it_comes() {
+        use std::os::unix::net::UnixStream;
+        let (window_side, mut main) = UnixStream::pair().unwrap();
+        let (next, told) = std::sync::mpsc::channel::<()>();
+        let main = std::thread::spawn(move || {
+            read_frame(&mut main).unwrap().unwrap();
+            write_frame(&mut main, INIT, br#"{"network":true,"url":"https://page.test/"}"#).unwrap();
+            let ids: Vec<Vec<u8>> = (0..5).map(|_| read_frame(&mut main).unwrap().unwrap().1[..8].to_vec()).collect();
+            let say = |main: &mut UnixStream, kind: u8, id: &[u8], rest: &[u8]| write_frame(main, kind, &[id, rest].concat()).unwrap();
+            let start = [&2u32.to_le_bytes()[..], &0u32.to_le_bytes(), b"{}"].concat();
+            say(&mut main, REPLY_START, &ids[0], &start);
+            told.recv().unwrap();
+            say(&mut main, REPLY_PIECE, &ids[0], b"one");
+            told.recv().unwrap();
+            say(&mut main, REPLY_PIECE, &ids[0], b"two");
+            say(&mut main, REPLY_PIECE, &ids[0], b"three");
+            say(&mut main, REPLY_END, &ids[0], &[1]);
+            // One whole at once, one refused, one that fails midway, one its asker leaves.
+            say(&mut main, REPLY_BYTES, &ids[1], &[&2u32.to_le_bytes()[..], b"{}all"].concat());
+            say(&mut main, REPLY, &ids[2], b"null");
+            for id in [&ids[3], &ids[4]] {
+                say(&mut main, REPLY_START, id, &start);
+                say(&mut main, REPLY_PIECE, id, b"half");
+            }
+            say(&mut main, REPLY_END, &ids[3], &[0]);
+            let (kind, left) = read_frame(&mut main).unwrap().unwrap();
+            assert_eq!((kind, &left), (FORGET, &ids[4]));
+            say(&mut main, REPLY_PIECE, &ids[4], b"more");
+            say(&mut main, REPLY_END, &ids[4], &[0]);
+            write_frame(&mut main, COMMAND, b"{}").unwrap();
+            main
+        });
+        connect_page_streams(9305, Box::new(window_side.try_clone().unwrap()), Box::new(window_side), "t", None).unwrap();
+        let mut asked: Vec<Later> =
+            (0..5).map(|n| with_page(9305, || protocol_fetch_pieces_later(&format!(r#"{{"url":"https://api.test/{n}"}}"#))).expect("sent")).collect();
+        let link = with_page(9305, link).unwrap();
+        // (What came since the last time, once something has.)
+        fn came(later: &mut Later) -> (Option<Option<String>>, String, Option<bool>) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                if let Some(p) = later.take_piece() {
+                    return (p.head, String::from_utf8(p.bytes).unwrap(), p.over);
+                }
+                assert!(std::time::Instant::now() < deadline, "nothing came");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+        // To its end: the texts given, its bytes, how it ended.
+        fn all(later: &mut Later) -> (Vec<Option<String>>, String, bool) {
+            let (mut heads, mut bytes) = (Vec::new(), String::new());
+            loop {
+                let (head, more, over) = came(later);
+                heads.extend(head);
+                bytes += &more;
+                if let Some(whole) = over {
+                    assert!(later.take_piece().is_none(), "nothing after its end");
+                    return (heads, bytes, whole);
+                }
+            }
+        }
+        let text = || Some("{}".to_string());
+        assert_eq!(came(&mut asked[0]), (Some(text()), String::new(), None), "its text, before any of its body");
+        assert!(asked[0].take_piece().is_none(), "nothing more yet");
+        next.send(()).unwrap();
+        assert_eq!(came(&mut asked[0]), (None, "one".into(), None), "what is there, its end not waited for");
+        next.send(()).unwrap();
+        assert_eq!(all(&mut asked[0]), (vec![], "twothree".into(), true));
+        assert_eq!(came(&mut asked[1]), (Some(text()), "all".into(), Some(true)));
+        assert_eq!(came(&mut asked[2]), (Some(Some("null".into())), String::new(), Some(true)));
+        assert_eq!(all(&mut asked[3]), (vec![text()], "half".into(), false));
+        assert_eq!(came(&mut asked[4]).0, Some(text()));
+        drop(asked.pop());
+        let _main = main.join().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while with_page(9305, take_commands).is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let state = link.state.lock().unwrap();
+        assert!(state.replies.is_empty() && state.bodies.is_empty() && state.arriving.is_empty() && state.abandoned.is_empty() && state.waiting.is_empty(), "nothing kept");
+        drop(state);
+        drop_page(9305);
     }
 
     /// A body in pieces is whole however they are cut and mixed with another's; what is not as it should be fails its own

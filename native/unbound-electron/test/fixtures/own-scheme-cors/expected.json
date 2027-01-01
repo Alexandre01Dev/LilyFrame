@@ -1,0 +1,26 @@
+{
+  "file": {
+    "read": {"unsaid": "200 of unsaid", "any": "200 of any", "this origin": "200 of this", "null": "200 of null", "opaque": "200 of unsaid", "a header": "200 of any", "a header refused": "200 of this", "cookies, any": "200 of any", "cookies, this origin": "200 of this", "xhr, unsaid": "200 of unsaid", "xhr, any": "200 of any", "picture": "load 1", "picture, cors, unsaid": "load 1", "picture, cors, any": "load 1"},
+    "seen": ["GET /unsaid -", "GET /any -", "GET /this -", "GET /null -", "GET /unsaid -", "GET /any -", "GET /this -", "GET /any -", "GET /this -", "GET /unsaid -", "GET /any -", "GET /unsaid-picture -", "GET /unsaid-picture?cors file://", "GET /any-picture file://"]
+  },
+  "app-full": {
+    "read": {"unsaid": "TypeError", "any": "200 of any", "this origin": "200 of this", "null": "TypeError", "opaque": "opaque 0 ", "a header": "200 of any", "a header refused": "TypeError", "cookies, any": "TypeError", "cookies, this origin": "200 of this", "xhr, unsaid": "error", "xhr, any": "200 of any", "picture": "load 1", "picture, cors, unsaid": "error", "picture, cors, any": "load 1"},
+    "seen": ["GET /unsaid app-full://a", "GET /any app-full://a", "GET /this app-full://a", "GET /null app-full://a", "GET /unsaid -", "OPTIONS /any app-full://a", "GET /any app-full://a", "OPTIONS /this app-full://a", "GET /any app-full://a", "GET /this app-full://a", "GET /unsaid app-full://a", "GET /any app-full://a", "GET /unsaid-picture -", "GET /unsaid-picture?cors app-full://a", "GET /any-picture app-full://a"]
+  },
+  "app-standard": {
+    "read": {"unsaid": "TypeError", "any": "200 of any", "this origin": "200 of this", "null": "TypeError", "opaque": "opaque 0 ", "a header": "200 of any", "a header refused": "TypeError", "cookies, any": "TypeError", "cookies, this origin": "200 of this", "xhr, unsaid": "error", "xhr, any": "200 of any", "picture": "load 1", "picture, cors, unsaid": "error", "picture, cors, any": "load 1"},
+    "seen": ["GET /unsaid app-standard://a", "GET /any app-standard://a", "GET /this app-standard://a", "GET /null app-standard://a", "GET /unsaid -", "OPTIONS /any app-standard://a", "GET /any app-standard://a", "OPTIONS /this app-standard://a", "GET /any app-standard://a", "GET /this app-standard://a", "GET /unsaid app-standard://a", "GET /any app-standard://a", "GET /unsaid-picture -", "GET /unsaid-picture?cors app-standard://a", "GET /any-picture app-standard://a"]
+  },
+  "app-bypass": {
+    "read": {"unsaid": "TypeError", "any": "200 of any", "this origin": "200 of this", "null": "TypeError", "opaque": "opaque 0 ", "a header": "200 of any", "a header refused": "TypeError", "cookies, any": "TypeError", "cookies, this origin": "200 of this", "xhr, unsaid": "error", "xhr, any": "200 of any", "picture": "load 1", "picture, cors, unsaid": "error", "picture, cors, any": "load 1"},
+    "seen": ["GET /unsaid app-bypass://a", "GET /any app-bypass://a", "GET /this app-bypass://a", "GET /null app-bypass://a", "GET /unsaid -", "OPTIONS /any app-bypass://a", "GET /any app-bypass://a", "OPTIONS /this app-bypass://a", "GET /any app-bypass://a", "GET /this app-bypass://a", "GET /unsaid app-bypass://a", "GET /any app-bypass://a", "GET /unsaid-picture -", "GET /unsaid-picture?cors app-bypass://a", "GET /any-picture app-bypass://a"]
+  },
+  "app-plain": {
+    "read": {"unsaid": "TypeError", "any": "200 of any", "this origin": "200 of this", "null": "200 of null", "opaque": "opaque 0 ", "a header": "200 of any", "a header refused": "TypeError", "cookies, any": "TypeError", "cookies, this origin": "200 of this", "xhr, unsaid": "error", "xhr, any": "200 of any", "picture": "load 1", "picture, cors, unsaid": "error", "picture, cors, any": "load 1"},
+    "seen": ["GET /unsaid null", "GET /any null", "GET /this null", "GET /null null", "GET /unsaid -", "OPTIONS /any null", "GET /any null", "OPTIONS /this null", "GET /any null", "GET /this null", "GET /unsaid null", "GET /any null", "GET /unsaid-picture -", "GET /unsaid-picture?cors null", "GET /any-picture null"]
+  },
+  "app-full, webSecurity false": {
+    "read": {"unsaid": "200 of unsaid", "any": "200 of any", "this origin": "200 of this", "null": "200 of null", "opaque": "200 of unsaid", "a header": "200 of any", "a header refused": "200 of this", "cookies, any": "200 of any", "cookies, this origin": "200 of this", "xhr, unsaid": "200 of unsaid", "xhr, any": "200 of any", "picture": "load 1", "picture, cors, unsaid": "load 1", "picture, cors, any": "load 1"},
+    "seen": ["GET /unsaid -", "GET /any -", "GET /this -", "GET /null -", "GET /unsaid -", "GET /any -", "GET /this -", "GET /any -", "GET /this -", "GET /unsaid -", "GET /any -", "GET /unsaid-picture -", "GET /unsaid-picture?cors app-full://a", "GET /any-picture app-full://a"]
+  }
+}

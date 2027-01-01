@@ -14,7 +14,7 @@ const crypto = require('node:crypto');
 const { EventEmitter } = require('node:events');
 
 /** Frame kinds, main process to window. */
-const TO_WINDOW = Object.freeze({ TO_PAGE: 1, COMMAND: 2, REPLY: 3, INIT: 4, REPLY_BYTES: 5, REPLY_START: 6, REPLY_PIECE: 7, REPLY_END: 8, FILE: 9, WRITTEN: 10 });
+const TO_WINDOW = Object.freeze({ TO_PAGE: 1, COMMAND: 2, REPLY: 3, INIT: 4, REPLY_BYTES: 5, REPLY_START: 6, REPLY_PIECE: 7, REPLY_END: 8, FILE: 9, WRITTEN: 10, FILTERED: 11 });
 /** Frame kinds, window to main process. */
 const FROM_WINDOW = Object.freeze({ HELLO: 0, FROM_PAGE: 1, EVENT: 2, REQUEST: 3, FORGET: 4 });
 const MAX_FRAME = 512 * 1024 * 1024;

@@ -55,7 +55,7 @@
 //!   a newline, then the body as a binary string (one character per byte) -> the request's id.
 //! - `net.send`: `net.fetch`, its body the bytes after the newline as they are (`__lily_host`'s third argument).
 //! - `net.abort` id.
-//! - `net.ws.open` `{realm, url, protocols: […], secure}` -> the socket's id.
+//! - `net.ws.open` `{realm, url, protocols: […], secure, headers: [[name, value]…]}` -> the socket's id.
 //! - `net.ws.send` `"<id> t"` or `"<id> b"`, a newline, the message (text, or a binary string).
 //! - `net.ws.close` `"<id> <code> <reason>"` (code 0: none).
 //! - `net.poll` realm -> the realm's events, each a JSON line `{id, e, …, n}` then `n` characters of payload:
@@ -772,6 +772,12 @@ fn str_field<'a>(j: &'a Json, k: &str) -> &'a str {
     j.get(k).and_then(Json::str).unwrap_or("")
 }
 
+/// A request's headers as the bridge's script writes them, `[[name, value], …]`.
+fn pairs(j: &Json) -> Vec<(String, String)> {
+    let pair = |p: &Json| Some((p.array().first()?.str()?.to_string(), p.array().get(1)?.str()?.to_string()));
+    j.get("headers").map(|h| h.array().iter().filter_map(pair).collect()).unwrap_or_default()
+}
+
 fn start_fetch(net: &Net, policy: Policy, web: Option<String>, head: &str, body: Body) -> Result<String, String> {
     let j = Json::parse(head).map_err(|e| format!("TypeError: {e}"))?;
     let realm = net.realm(&j)?;
@@ -780,11 +786,7 @@ fn start_fetch(net: &Net, policy: Policy, web: Option<String>, head: &str, body:
         return Err("TypeError: fetch and XMLHttpRequest take http: and https: URLs (a WebSocket's are its own)".into());
     }
     let method = policy::method(j.get("method").and_then(Json::str).unwrap_or("GET"))?;
-    let pairs: Vec<(String, String)> = j
-        .get("headers")
-        .map(|h| h.array().iter().filter_map(|p| Some((p.array().first()?.str()?.to_string(), p.array().get(1)?.str()?.to_string()))).collect())
-        .unwrap_or_default();
-    let headers = policy::request_headers(&pairs)?;
+    let headers = policy::request_headers(&pairs(&j))?;
     if (method == "GET" || method == "HEAD") && !body.is_empty() {
         return Err("TypeError: a GET or HEAD request cannot have a body".into());
     }
@@ -1087,6 +1089,8 @@ fn start_socket(net: &Net, policy: Policy, web: Option<String>, arg: &str) -> Re
     if let Some(bad) = protocols.iter().find(|p| !policy::is_token(p)) {
         return Err(format!("SyntaxError: '{}' is not a valid WebSocket protocol", bad.escape_debug()));
     }
+    // (Those an Electron app's webRequest listeners add to the handshake. Its own, a cookie and the origin are not theirs to say here.)
+    let headers = policy::request_headers(&pairs(&j))?;
     let secure_page = j.get("secure").and_then(Json::bool) == Some(true);
     policy.check(&url, secure_page)?;
     let page_origin = web.or_else(|| page_origin(j.get("origin").and_then(Json::str)));
@@ -1099,7 +1103,7 @@ fn start_socket(net: &Net, policy: Policy, web: Option<String>, arg: &str) -> Re
     net.sockets.borrow_mut().insert(id, SocketSide { realm, tx, queued: queued.clone(), limit: policy.max_buffered_bytes });
     let shared = net.shared.clone();
     let spawned = std::thread::Builder::new().name("lfjs-ws".into()).stack_size(STACK).spawn(move || {
-        run_socket(&shared, realm, id, &cancel, &policy, url, protocols, page_origin, rx, queued, &running);
+        run_socket(&shared, realm, id, &cancel, &policy, url, protocols, page_origin, headers, rx, queued, &running);
         shared.finish(id);
     });
     if spawned.is_err() {
@@ -1120,6 +1124,7 @@ fn run_socket(
     url: Url,
     protocols: Vec<String>,
     page_origin: Option<String>,
+    headers: Vec<(String, String)>,
     rx: Receiver<WsCommand>,
     queued: Arc<AtomicUsize>,
     running: &Arc<Running>,
@@ -1155,7 +1160,7 @@ fn run_socket(
     }
     cancel.arm(policy.connect_timeout_ms.saturating_add(policy.idle_timeout_ms));
     let connected = |remote: Option<std::net::IpAddr>| check_remote(policy, &url, remote).map_err(|e| NetError::new(Kind::Network, e));
-    let (socket, protocol, remote) = match sys::connect_socket(&url, &protocols, page_origin.as_deref(), policy, cancel, &connected) {
+    let (socket, protocol, remote) = match sys::connect_socket(&url, &protocols, page_origin.as_deref(), &headers, policy, cancel, &connected) {
         Ok(s) => s,
         Err(e) => return failed(&e),
     };
