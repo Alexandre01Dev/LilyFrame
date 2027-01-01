@@ -22,6 +22,18 @@ pub const MAX_BYTES: usize = 32 << 20;
 /// How long a decode may take: past it, the image is not shown (its thread left to end on its own).
 pub const MAX_TIME: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// `length` bytes at zero for a picture's pixels; None when there is no memory for them (an image not shown, not the process
+/// ended). The system gives them clear: written one by one, as a Vec is filled, they took longer than a JPEG's colours.
+#[allow(dead_code)]
+fn buffer(length: usize) -> Option<Vec<u8>> {
+    let layout = std::alloc::Layout::array::<u8>(length).ok().filter(|l| l.size() > 0)?;
+    // SAFETY: a layout of some bytes; zeros, each a valid `u8`, in an allocation of exactly `length` bytes made as a Vec's is.
+    unsafe {
+        let at = std::alloc::alloc_zeroed(layout);
+        (!at.is_null()).then(|| Vec::from_raw_parts(at, length, length))
+    }
+}
+
 /// Whether a size may be decoded: within `MAX_SIDE` a side and `MAX_PIXELS` in all, not empty.
 pub fn allowed(width: u32, height: u32) -> bool {
     width > 0 && height > 0 && width <= MAX_SIDE && height <= MAX_SIDE && u64::from(width) * u64::from(height) <= MAX_PIXELS
@@ -265,7 +277,12 @@ pub fn decode_frames_to<F>(bytes: &[u8], keep: &dyn Fn(u32, u32, Vec<u8>) -> F) 
     if let Some(animation) = animated {
         return Some(animation);
     }
-    let (width, height, rgba) = platform::decode_here(bytes, format)?;
+    // (A photograph by a reader made for them, where there is one; what it is not given, or refuses, by the system's codec.)
+    #[cfg(target_os = "macos")]
+    let read = if format == Format::Jpeg { jpeg::open(bytes) } else { None };
+    #[cfg(not(target_os = "macos"))]
+    let read = None;
+    let (width, height, rgba) = read.or_else(|| platform::decode_here(bytes, format))?;
     Some(Animation { width, height, frames: vec![keep(width, height, rgba)], delays: vec![0], plays: Some(1) })
 }
 
@@ -1022,6 +1039,10 @@ fn declared(d: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
+#[cfg(target_os = "macos")]
+#[path = "decode/jpeg.rs"]
+mod jpeg;
+
 #[cfg(windows)]
 #[path = "decode/webp.rs"]
 mod webp;
@@ -1468,9 +1489,7 @@ mod platform {
             }
             let stride = (fw as usize).checked_mul(4)?;
             let total = stride.checked_mul(fh as usize)?;
-            let mut rgba = Vec::new();
-            rgba.try_reserve_exact(total).ok()?;
-            rgba.resize(total, 0u8);
+            let mut rgba = super::buffer(total)?;
 
             let space = Cf(CGColorSpaceCreateDeviceRGB());
             if space.0.is_null() {

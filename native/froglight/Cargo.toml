@@ -46,3 +46,10 @@ opt-level = "z"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
+
+# (Its photographs: built for size, the reader takes twice as long. SPEC.md, 2027-01-01.)
+[profile.release.package.zune-jpeg]
+opt-level = 3
+
+[profile.release.package.zune-core]
+opt-level = 3
