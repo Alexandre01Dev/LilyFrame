@@ -33,6 +33,7 @@ mod media_elements;
 
 /// An `<img>` of another origin, asked for by the host once (dom/js/03-html.js).
 mod foreign_images;
+mod blob_images;
 /// What a page's requests say of it, by its `<meta name=referrer>` and its elements' `referrerpolicy`.
 mod referrer_policies;
 mod svg_scripts;
@@ -955,6 +956,13 @@ fn cases_on_page(page: &str, script: &str, chromium: &str) {
 #[test]
 fn the_load_of_a_resource_is_heard_by_whoever_listens() {
     cases_as_chromium(include_str!("tests/load_listeners.js"), include_str!("tests/load_listeners.txt"));
+}
+
+/// The fragment of a data: address is no part of the picture, the script or the text in it (tests/data_fragments.js, run in
+/// Chromium too).
+#[test]
+fn a_data_address_is_read_without_its_fragment() {
+    cases_as_chromium(include_str!("tests/data_fragments.js"), include_str!("tests/data_fragments.txt"));
 }
 
 /// What a lazy image says of itself until it is near the window, and what makes it ask: the test's page has no window, its

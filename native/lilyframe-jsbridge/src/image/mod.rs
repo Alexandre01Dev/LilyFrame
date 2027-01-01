@@ -338,10 +338,12 @@ pub(crate) mod tests {
         }
         // A large flat canvas compresses to almost nothing and quickly.
         let px = vec![0u8; 2000 * 1000 * 4];
-        let t = std::time::Instant::now();
+        // (The time this thread had, not the clock on the wall: beside another build, what it waits for is not its own.)
+        let t = crate::cputime::now();
         let file = encode(PNG, &px, 2000, 1000, 0.0).unwrap();
+        let had = (crate::cputime::now() - t).as_secs_f64();
         assert!(file.len() < 20_000, "{} bytes", file.len());
-        assert!(t.elapsed().as_secs_f64() < 5.0);
+        assert!(had < 5.0, "{had:.1} s");
         assert_eq!(png::decode(&file).unwrap().2, px);
     }
 

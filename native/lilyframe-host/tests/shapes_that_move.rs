@@ -101,6 +101,22 @@ fn a_shape_larger_than_the_window_is_drawn_in_parts() {
     assert!(largest <= 400_000, "{largest} pixels in one texture, where the shape has {}", 928 * 2 * 1056);
 }
 
+/// The same at each step of a long scroll, another raster each time: those gone by are given back, whatever their number.
+#[test]
+fn a_large_shape_s_rasters_gone_by_are_not_kept() {
+    let clip = "width: 300px; height: 2400px; clip-path: polygon(-900px -900px, 1300px -900px, 1300px 3000px, 210px 3000px, 210px 161.5px, -900px 161.5px)";
+    let (mut view, mut host) = (page("long", clip), Kept::default());
+    let mut most = 0;
+    for step in 0..120 {
+        draw(&mut view, &mut host, step as f32 * 7.13);
+        let held = host.made.iter().enumerate().filter(|(i, (key, _))| host.has.get(key) == Some(&(*i as u32 + 1))).map(|(_, (_, pixels))| u64::from(*pixels)).sum::<u64>();
+        most = most.max(held);
+    }
+    let largest = host.made.iter().map(|(_, pixels)| u64::from(*pixels)).max().unwrap_or(0);
+    println!("{} made, {largest} pixels the largest, {most} held at most", host.made.len());
+    assert!(most <= (1 << 20) + 2 * largest, "{most} pixels held, of {} rasters", host.made.len());
+}
+
 /// Put together again, the parts of a shape are its raster, wherever it starts in a pixel.
 #[test]
 fn a_shape_s_parts_are_its_raster() {

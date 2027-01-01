@@ -77,6 +77,11 @@ impl std::hash::Hasher for AddressHasher {
 
 const MAX_WEB_IMAGE_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
+/// Whether an address is a blob:'s, which its page makes and revokes.
+fn is_blob(address: &str) -> bool {
+    address.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("blob:"))
+}
+
 struct WebImageEntry {
     /// As it shows: turned by its EXIF orientation.
     size: (u32, u32),
@@ -84,6 +89,10 @@ struct WebImageEntry {
     svg: Option<Arc<str>>,
     bytes: Option<Arc<Cold>>,
     byte_len: usize,
+    /// Held as well by each store that has a texture of it (`ImageStore::blobs`).
+    shown: Arc<()>,
+    /// Since when no script can name it (`revoke_web_image`).
+    revoked: Option<std::time::Instant>,
 }
 
 impl WebImageEntry {
@@ -215,11 +224,11 @@ fn store_web_image(url: &str, bytes: Vec<u8>, stays: bool) -> Result<(u32, u32),
     let lower_head = trimmed.to_ascii_lowercase();
     let looks_svg = lower_head.starts_with("<svg")
         || ((lower_head.starts_with("<?xml") || lower_head.starts_with("<!doctype")) && lower_head.contains("<svg"));
-    let entry = if looks_svg {
+    let mut entry = if looks_svg {
         let text = lilyframe_compiler::site::decode_text(&bytes);
         let Some(size) = svg_shown_size(&text) else { return Err(bytes) };
         let byte_len = text.len();
-        WebImageEntry { size, orientation: 1, svg: Some(Arc::from(text.as_str())), bytes: None, byte_len }
+        WebImageEntry { size, orientation: 1, svg: Some(Arc::from(text.as_str())), bytes: None, byte_len, shown: Arc::default(), revoked: None }
     } else {
         let total_len = bytes.len() as u64;
         let head_slice = &bytes[..bytes.len().min(crate::decode::HEAD_BYTES)];
@@ -231,7 +240,7 @@ fn store_web_image(url: &str, bytes: Vec<u8>, stays: bool) -> Result<(u32, u32),
         let Some(size) = size.filter(|&(w, h)| w > 0 && h > 0) else { return Err(bytes) };
         let byte_len = bytes.len();
         let orientation = crate::decode::orientation(head_slice);
-        WebImageEntry { size: crate::decode::turned(size, orientation), orientation, svg: None, bytes: Some(Cold::staying(bytes, stays)), byte_len }
+        WebImageEntry { size: crate::decode::turned(size, orientation), orientation, svg: None, bytes: Some(Cold::staying(bytes, stays)), byte_len, shown: Arc::default(), revoked: None }
     };
     let size = entry.size;
     let mut store = web_images().lock().unwrap_or_else(|e| e.into_inner());
@@ -239,6 +248,7 @@ fn store_web_image(url: &str, bytes: Vec<u8>, stays: bool) -> Result<(u32, u32),
     if let Some(prev) = store.entries.remove(url) {
         store.total_bytes = store.total_bytes.saturating_sub(prev.byte_len);
         store.order.retain(|k| k != url);
+        entry.shown = prev.shown;
     }
     while store.total_bytes + entry.byte_len > MAX_WEB_IMAGE_CACHE_BYTES {
         let Some(oldest) = store.order.pop_front() else { break };
@@ -250,6 +260,35 @@ fn store_web_image(url: &str, bytes: Vec<u8>, stays: bool) -> Result<(u32, u32),
     store.order.push_back(url.to_owned());
     store.entries.insert(url.to_owned(), entry);
     Ok(size)
+}
+
+/// The page's scripts let go of a blob: address and of every img that had it: its picture stays while a texture is made of it,
+/// or may still be, as a style shows it.
+pub fn revoke_web_image(url: &str) {
+    // (No other address is a page's to let go of: the store is the whole process's, and what it fetched of the web is in it.)
+    let Some(url) = Some(url.trim()).filter(|u| is_blob(u)) else { return };
+    let mut store = web_images().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(entry) = store.entries.get_mut(url) {
+        entry.revoked = Some(std::time::Instant::now());
+        REVOKED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Whether a picture of the web's store was revoked and is still in it.
+static REVOKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Those revoked `for_` ago or more, that no store shows, go.
+fn let_go_of_revoked(for_: std::time::Duration) {
+    let mut store = web_images().lock().unwrap_or_else(|e| e.into_inner());
+    let WebImages { entries, order, total_bytes, .. } = &mut *store;
+    order.retain(|url| {
+        let goes = entries.get(url).is_some_and(|e| e.revoked.is_some_and(|at| at.elapsed() >= for_) && Arc::strong_count(&e.shown) == 1);
+        if goes && let Some(gone) = entries.remove(url) {
+            *total_bytes = total_bytes.saturating_sub(gone.byte_len);
+        }
+        !goes
+    });
+    REVOKED.store(entries.values().any(|e| e.revoked.is_some()), std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The bytes the fetched images' cache holds (`put_web_image`; at most 64 MB), for the memory budget.
@@ -756,6 +795,8 @@ pub struct ImageStore {
     parted: HashMap<usize, Parted>,
     /// Textures of theirs that another took the place of while something else still showed them (a page transition, the page as it was).
     parted_before: Vec<u32>,
+    /// The blob: pictures there is a texture of, each held at the process's store (`WebImageEntry::shown`).
+    blobs: AddressMap<Arc<()>>,
     whole: std::collections::VecDeque<u64>,
     inner_hrefs: Vec<String>,
     /// Each texture uploaded: its bytes, and the last of the host's frames that drew it (`release_undrawn`).
@@ -1202,6 +1243,7 @@ impl ImageStore {
             late: Vec::new(),
             parted: HashMap::new(),
             parted_before: Vec::new(),
+            blobs: AddressMap::default(),
             whole: Default::default(),
             inner_hrefs: Vec::new(),
             held: HashMap::new(),
@@ -1326,17 +1368,67 @@ impl ImageStore {
             if freed >= max {
                 break;
             }
-            let Some(all) = self.variants.get_mut(&of) else { continue };
-            let Some(v) = all.iter().position(|v| v.texture == texture).map(|at| all.swap_remove(at)) else { continue };
-            self.uploaded.remove(&v.key);
-            self.raster_texture_pixels = self.raster_texture_pixels.saturating_sub(v.pixels);
-            if let Some(&(bytes, _)) = self.held.get(&texture) {
-                self.uncount(texture);
+            if let Some(bytes) = self.release_raster(&of, texture) {
                 textures.push(texture);
-                freed += bytes as u64;
+                freed += bytes;
             }
         }
         (textures, freed)
+    }
+
+    /// One texture of the raster image `of` let go of: its bytes when it is the host's to delete.
+    fn release_raster(&mut self, of: &str, texture: u32) -> Option<u64> {
+        let all = self.variants.get_mut(of)?;
+        let v = all.iter().position(|v| v.texture == texture).map(|at| all.swap_remove(at))?;
+        if all.is_empty() {
+            self.variants.remove(of);
+        }
+        self.uploaded.remove(&v.key);
+        self.raster_texture_pixels = self.raster_texture_pixels.saturating_sub(v.pixels);
+        let &(bytes, _) = self.held.get(&texture)?;
+        self.uncount(texture);
+        Some(bytes as u64)
+    }
+
+    /// There is a texture of the picture at `address`, when it is a blob:'s.
+    fn note_blob(&mut self, address: &str) {
+        if is_blob(address)
+            && !self.blobs.contains_key(address)
+            && let Ok(store) = web_images().lock()
+            && let Some(entry) = store.entries.get(address)
+        {
+            self.blobs.insert(address.to_owned(), entry.shown.clone());
+        }
+    }
+
+    /// The pictures of blob: addresses a page has revoked: their textures go once nothing has drawn them for a second or so,
+    /// and with them, of the process's store, what no page shows any more.
+    fn let_go_of_blobs(&mut self) {
+        // (Its first texture may be on its way when it is revoked.)
+        const REVOKED_FOR: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 50 } else { 3000 });
+        const LOOKED_EVERY: u64 = 60;
+        let frame = self.frame;
+        if !frame.is_multiple_of(LOOKED_EVERY) || self.blobs.is_empty() && !REVOKED.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let revoked = |of: &str| web_images().lock().is_ok_and(|s| s.entries.get(of).is_none_or(|e| e.revoked.is_some()));
+        let left: Vec<(String, u32)> = self
+            .variants
+            .iter()
+            .filter(|(of, all)| self.blobs.contains_key(*of) && !self.animations.contains_key(*of) && all.iter().all(|v| v.frame + LOOKED_EVERY < frame) && revoked(of))
+            .flat_map(|(of, all)| all.iter().map(|v| (of.clone(), v.texture)))
+            .collect();
+        for (of, texture) in left {
+            if self.release_raster(&of, texture).is_some() {
+                self.dropped.push(texture);
+            }
+        }
+        if !self.blobs.is_empty() {
+            // (An svg's textures are the view's to forget: `forget`.)
+            let (variants, uploaded) = (&self.variants, &self.uploaded);
+            self.blobs.retain(|of, _| variants.contains_key(of) || uploaded.keys().any(|k| svg_key(k).0 == of.as_str()));
+        }
+        let_go_of_revoked(REVOKED_FOR);
     }
 
     /// The frame a raster image's texture asked for now counts as drawn in (`AHEAD_DRAWN`).
@@ -1558,6 +1650,7 @@ impl ImageStore {
         }
         // (A page that took its size while it loaded asks for no more of the others: two of react.dev's, 42 MB.)
         self.rendering.retain(|_, (worker, asked)| *asked != GIVEN_UP && *asked + ASKED_WITHIN >= frame || !worker.is_finished());
+        self.let_go_of_blobs();
     }
 
     /// The svg `want` (a key at a size) of a node that shows `before`, drawn on another thread (`late`) while the node
@@ -2432,6 +2525,7 @@ impl ImageStore {
         self.variants.entry(key.to_owned()).or_default().push(Variant { key: cache_key.clone(), pixels, used: self.clock, frame: drawn, texture });
         let of = self.shared(key);
         self.made.insert(texture, (self.uploads, Some(of)));
+        self.note_blob(key);
         self.uploaded.insert(cache_key, t);
         if made != wanted {
             // (As if asked for from now: what stands for it goes once it is there.)
@@ -2626,6 +2720,7 @@ impl ImageStore {
         if !all_here {
             self.incomplete.insert(cache_key.clone());
         }
+        self.note_blob(svg_key(&cache_key).0);
         self.uploaded.insert(cache_key, t);
         Some(t)
     }
@@ -3632,6 +3727,66 @@ mod tests {
                 assert_eq!(drawn, Some((w, h, want)), "{key} at {w} by {h}");
             }
         }
+    }
+
+    /// A BMP of 1024 by 1024: a head, then its pixels, one bit each.
+    fn bitmap(of: u32) -> Vec<u8> {
+        let mut file = b"BM\0\0\0\0\0\0\0\0\x3e\0\0\0\x28\0\0\0\0\x04\0\0\0\x04\0\0\x01\0\x01\0\0\0\0\0\0\0\x02\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\xff\xff\xff\0".to_vec();
+        file.extend(of.to_le_bytes().iter().cycle().take(1024 * 1024 / 8));
+        file
+    }
+
+    /// The same by blob: addresses, each revoked as the next one is shown: the process's store of the web's pictures keeps the
+    /// one shown, and lets go of it once it is not, or was never.
+    #[test]
+    fn a_blob_revoked_goes_once_nothing_shows_it() {
+        let mut store = super::ImageStore::new(std::collections::HashMap::new());
+        store.set_site(Some(std::env::temp_dir().to_string_lossy().into_owned()));
+        let url = |i: u32| format!("blob:lily.test/revoked-{i}");
+        let here = |i: u32| super::web_images().lock().unwrap().entries.contains_key(&url(i));
+        let mut next = 0u32;
+        let mut upload = |_: &str, _: u32, _: u32, _: &[u8]| {
+            next += 1;
+            next
+        };
+        let mut draw = |store: &mut super::ImageStore, i: u32, frames: usize| {
+            let mut shown = None;
+            for _ in 0..frames {
+                store.begin_frame();
+                shown = store.image(&url(i), None, (1024.0, 1024.0), &mut upload).or(shown);
+                std::thread::sleep(std::time::Duration::from_micros(500));
+            }
+            shown
+        };
+        for i in 0..4 {
+            assert_eq!(super::put_web_image(&url(i), bitmap(i)), Some((1024, 1024)));
+        }
+        // What was fetched of the web is no page's to let go of, whatever it asks.
+        let fetched = "https://lily.test/not-a-blob.bmp";
+        assert_eq!(super::put_web_image(fetched, bitmap(7)), Some((1024, 1024)));
+        super::revoke_web_image(fetched);
+        super::revoke_web_image(&url(3));
+        assert!(draw(&mut store, 0, 400).is_some());
+        assert!(here(0) && here(1) && here(2) && !here(3), "one that no img has and nothing shows");
+        assert!(super::web_images().lock().unwrap().entries.contains_key(fetched), "it stays");
+        super::revoke_web_image(&url(0));
+        assert!(draw(&mut store, 0, 400).is_some());
+        assert!(here(0), "shown still");
+        assert!(draw(&mut store, 1, 600).is_some());
+        assert!(!here(0) && here(1) && here(2));
+        assert_eq!((store.variants.len(), store.held.len(), store.blobs.len()), (1, 1, 1));
+        // One given again under its name is another picture, not revoked.
+        super::revoke_web_image(&url(2));
+        super::put_web_image(&url(2), bitmap(9));
+        draw(&mut store, 1, 400);
+        assert!(here(2));
+        // Its page gone, one revoked is shown by nobody.
+        super::revoke_web_image(&url(1));
+        drop(store);
+        let mut other = super::ImageStore::new(std::collections::HashMap::new());
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        (0..60).for_each(|_| other.begin_frame());
+        assert!(!here(1) && here(2));
     }
 
     /// A film drawn picture by picture: each is decoded as it is asked for, its place taken from those before, however many there were; the

@@ -1657,9 +1657,14 @@ pub fn read_image(address: &str) -> Option<Vec<u8>> {
         let header = &address[5..comma];
         let data = &address[comma + 1..];
         return if header.to_ascii_lowercase().ends_with(";base64") {
+            // (Its fragment is none of it: `…ggg==#2` was no base64, and no picture.)
+            let data = data.split_once('#').map_or(data, |(before, _)| before);
             base64(&unescape(data).replace([' ', '\n', '\r'], ""))
         } else {
-            Some(unescaped(data))
+            // (A drawing is written with a bare `#` in its colours, and still shows: what follows its last `>` is the fragment.)
+            let end = [">", "%3E", "%3e"].into_iter().filter_map(|end| data.rfind(end)).max();
+            let fragment = end.and_then(|end| data[end..].find('#').map(|at| end + at));
+            Some(unescaped(&data[..fragment.unwrap_or(data.len())]))
         };
     }
     // 32 MB at most, and no more than that read (M3 of site-images' audit: the whole file was read before its length
@@ -3421,6 +3426,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&site);
         assert_eq!(rebase_urls("a{b:url(\"../img/x.png\") url(data:x) url( y.png )}", "C:\\site\\css", "C:\\site"), "a{b:url(\"/img/x.png\") url(data:x) url(/css/y.png)}");
         assert_eq!(base64("aGVsbG8="), Some(b"hello".to_vec()));
+        assert_eq!(read_image("data:image/png;base64,aGVsbG8=#2"), Some(b"hello".to_vec()));
+        assert_eq!(read_image("data:text/plain,a#b"), Some(b"a#b".to_vec()));
+        for end in ["%3E", "%3e", ">"] {
+            assert_eq!(read_image(&format!("data:image/svg+xml,<svg fill='#f00'/{end}#a#b")), Some(b"<svg fill='#f00'/>".to_vec()));
+            assert_eq!(read_image(&format!("data:image/svg+xml,<svg fill='#f00'/{end}")), Some(b"<svg fill='#f00'/>".to_vec()));
+        }
     }
 
     /// A quoted url() is a CSS string: it ends at its own quote, the other quote and `)` inside it (an SVG data URL's
