@@ -233,6 +233,11 @@ impl World {
         }
     }
 
+    /// The modules' states, out of a world that uses them no more.
+    pub fn take_slots(&self) -> Vec<Box<dyn Any>> {
+        self.slots.try_borrow_mut().map(|mut slots| std::mem::take(&mut *slots)).unwrap_or_default()
+    }
+
     /// A module's state if it was made (none made here).
     pub fn slot_if_made<T: 'static>(&self) -> Option<&T> {
         let slots = self.slots.borrow();

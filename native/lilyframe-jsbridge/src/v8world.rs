@@ -217,6 +217,8 @@ struct Watchdog {
     wake: Condvar,
     /// Told to stop from another thread (`lilyjs_interrupt`: a worker terminated): its scripts stay terminated.
     stop: std::sync::atomic::AtomicBool,
+    /// When its own thread first saw that, in microseconds of its processor time (0: not yet): `told_to_end`.
+    stop_seen: std::sync::atomic::AtomicU64,
     handle: v8::IsolateHandle,
 }
 
@@ -342,6 +344,7 @@ impl Watchdog {
             state: Mutex::new(state),
             wake: Condvar::new(),
             stop: std::sync::atomic::AtomicBool::new(false),
+            stop_seen: std::sync::atomic::AtomicU64::new(0),
             handle: handle.clone(),
         });
         let d = dog.clone();
@@ -713,7 +716,9 @@ impl Drop for World {
             self.watchdog.wake.notify_one();
         }
         // Handles go under the lock, then the lock, then the isolate.
-        let locker = self.locker.take().unwrap_or_else(|| unsafe { std::mem::transmute(self.isolate.lock()) });
+        let mut locker = self.locker.take().unwrap_or_else(|| unsafe { std::mem::transmute(self.isolate.lock()) });
+        // (Its watchdog goes before its isolate, which is asked nothing of it from here on.)
+        locker.remove_gc_epilogue_callback(told_to_end, Arc::as_ptr(&self.watchdog) as *mut c_void);
         self.wasm_tracked.clear();
         self.wasm_clone.clear();
         self.modules.clear();
@@ -3863,8 +3868,10 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
     // SAFETY: this new isolate is on its creating thread, with no open handles. The
     // world keeps it on its owner thread under its Locker. Other threads use only
     // thread-safe handles, and the allocator's state is shared through Arc.
+    let watchdog = Watchdog::start(isolate.thread_safe_handle());
+    let collected = v8::GCType::kGCTypeScavenge | v8::GCType::kGCTypeMinorMarkSweep | v8::GCType::kGCTypeMarkSweepCompact;
+    isolate.add_gc_epilogue_callback(told_to_end, Arc::as_ptr(&watchdog) as *mut c_void, collected);
     let Ok(shared) = (unsafe { isolate.try_into_shared() }) else { return std::ptr::null_mut() };
-    let watchdog = Watchdog::start(shared.thread_safe_handle());
     let profile = crate::jsprof::enabled().then(|| crate::jsprof::start(shared.thread_safe_handle()));
     let watchdog_handle = shared.thread_safe_handle();
     let w = Box::into_raw(Box::new(World {
@@ -4067,6 +4074,26 @@ thread_local! {
 #[cfg(test)]
 pub fn collections() -> u32 {
     MARKED.get()
+}
+
+/// After each collection, on the thread of its world: a worker told to end, that has run two seconds of a processor since and that V8 has
+/// not stopped (a loop it unrolled: each of those makes something at every turn), sleeps here for good. Ending its process, the last
+/// resort of a page, would be too much: the page is well. Not within a native function, which may hold what others wait for. (So does one
+/// that V8 had busy so long in a function of its own, a JSON.parse of hundreds of megabytes, and that would have ended by itself. And
+/// V8's collector of WebAssembly's code asks every isolate of the process: it waits for this one from then on, which hangs nothing, but
+/// the code that better code replaced stays as long as its module.)
+unsafe extern "C" fn told_to_end(_: v8::UnsafeRawIsolatePtr, _: v8::GCType, _: v8::GCCallbackFlags, dog: *mut c_void) {
+    // SAFETY: the world's watchdog, which it holds as long as its isolate lives.
+    let dog = unsafe { &*(dog as *const Watchdog) };
+    if !dog.stopped() || NATIVE.with(|n| n.load(Ordering::Relaxed)) > 0 {
+        return;
+    }
+    let now = (crate::cputime::now().as_micros() as u64).max(1);
+    match dog.stop_seen.load(Ordering::Relaxed) {
+        0 => dog.stop_seen.store(now, Ordering::Relaxed),
+        seen if now - seen.min(now) >= TO_STOP.as_micros() as u64 => crate::workers::sleep_for_good(),
+        _ => {}
+    }
 }
 
 unsafe extern "C" fn marked(_: v8::UnsafeRawIsolatePtr, _: v8::GCType, _: v8::GCCallbackFlags, _: *mut c_void) {

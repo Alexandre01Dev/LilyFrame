@@ -173,7 +173,7 @@ void lfjs_set_budget(lfjs *js, uint32_t milliseconds);
  * world, by a host whose page has a process of its own; never by a library in somebody's program. Said also of a process that V8 is
  * about to end, one object asking for more than is left. end is called from any thread, the script in the middle of what it does: it
  * says what it has to and ends the process. why: 1 the time of a call (amount: its budget, in milliseconds), 2 the memory of a page's
- * scripts (its limit, in bytes; 0 for none). */
+ * scripts (its limit, in bytes; 0 for none), 3 workers that did not end when they were told to (how many). */
 void lfjs_set_last_resort(void (*end)(void *user, int why, uint64_t amount), void *user);
 int lfjs_eval(lfjs *js, const char *code, size_t length, const char *filename, int module);
 int lfjs_call(lfjs *js, const char *name, const char *arg, size_t length);

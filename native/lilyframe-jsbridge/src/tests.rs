@@ -5562,6 +5562,87 @@ fn a_worker_runs_on_a_thread_of_its_own_and_terminate_stops_it_even_in_an_endles
     wait_for(5, "the spinning worker stopped", || live_workers(&w) == 0);
 }
 
+/// A worker in a loop that V8 does not stop (it unrolled it) is told to end: it takes no processor from then on, it counts no more among
+/// its page's, its own workers end with it, and the page goes on, its next workers too. In a process of its own, where V8 unrolls loops.
+#[test]
+#[cfg(all(feature = "v8", unix))]
+fn a_worker_that_nothing_stops_sleeps_once_it_is_told_to_end() {
+    const HERE: &str = "LILYFRAME_TEST_ASLEEP";
+    let Ok(here) = std::env::var(HERE) else {
+        let run = |what: &str| {
+            let name = concat!(module_path!(), "::a_worker_that_nothing_stops_sleeps_once_it_is_told_to_end").split_once("::").unwrap().1;
+            let done = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([name, "--exact", "--nocapture", "--test-threads", "1"])
+                .env(HERE, what)
+                .env("LFJS_V8_FLAGS", "--turboshaft-loop-unrolling")
+                .output()
+                .unwrap();
+            (done.status.code(), format!("{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr)))
+        };
+        let (code, said) = run("each");
+        assert!(code == Some(0) && said.contains("1 passed"), "{code:?} {said}");
+        // (A page that goes on making them is ended, where its process is its host's to end: at the eighth here.)
+        let (code, said) = run("many");
+        assert!(code == Some(43) && said.contains("ended 3 8"), "{code:?} {said}");
+        return;
+    };
+    unsafe extern "C" fn end(_: *mut c_void, why: c_int, amount: u64) {
+        println!("ended {why} {amount}");
+        unsafe { libc::_exit(40 + why) };
+    }
+    if here == "many" {
+        unsafe { lfjs_set_last_resort(end, std::ptr::null_mut()) };
+    }
+    let processor = || {
+        // SAFETY: a plain structure of numbers, which the system fills.
+        let mut r: libc::rusage = unsafe { std::mem::zeroed() };
+        unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut r) };
+        (r.ru_utime.tv_sec + r.ru_stime.tv_sec) as f64 + (r.ru_utime.tv_usec + r.ru_stime.tv_usec) as f64 / 1e6
+    };
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval("globalThis.got = []; globalThis.start = (code) => { const k = new Worker(URL.createObjectURL(new Blob([code]))); k.onmessage = (e) => got.push(e.data); return k; }; 0");
+    let loops = [
+        "for (;;) globalThis.last = new Array(1000)",
+        "for (let i = 0; i < 1e13; i++) globalThis.last = new Array(1000)",
+        "let n = 0; do { globalThis.last = new Array(300).fill(n) } while (++n)",
+        "const make = Array.bind(null, 1000); for (;;) globalThis.last = make()",
+        "const a = Array.from({ length: 1000 }, (_, i) => i); for (;;) a.sort((x, y) => y - x)",
+        "const words = 'the quick brown frog jumps over the lazy pond'.split(' '); for (;;) globalThis.last = words.toSorted().concat(new Array(900))",
+        // (A worker of its own, which goes on by itself.)
+        "const own = new Worker('data:text/javascript,setInterval(() => {}, 5)'); setTimeout(() => { for (;;) globalThis.last = new Array(1000) }, 300)",
+    ];
+    let many: Vec<&str> = loops.iter().cycle().take(if here == "many" { 60 } else { loops.len() }).copied().collect();
+    for code in many {
+        w.eval("got.length = 0");
+        w.eval(&format!("globalThis.wk = start({:?}); 0", format!("postMessage('spins'); {{ {code} }}")));
+        pump_until(&w, "got.length === 1");
+        // (Long enough for V8's last optimizer to have unrolled it.)
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(900);
+        while std::time::Instant::now() < until {
+            w.call("__lily_pump", "20000");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        w.eval("wk.terminate()");
+        wait_for(120, code, || live_workers(&w) == 0);
+    }
+    assert_eq!(here, "each", "sixty of them, and the page goes on");
+    let asleep = crate::workers::ASLEEP.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(asleep >= 3, "{asleep} of {}: the others were stopped by V8", loops.len());
+    let (before, began) = (processor(), std::time::Instant::now());
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let taken = processor() - before;
+    assert!(taken < 0.1 * began.elapsed().as_secs_f64(), "{taken} s of a processor in {:?}", began.elapsed());
+    // (Modules are shared by the process's isolates: one made by its bytes in the background, then at once.)
+    w.eval("globalThis.made = 0; const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 127, 3, 2, 1, 0, 7, 5, 1, 1, 102, 0, 0, 10, 6, 1, 4, 0, 65, 42, 11]); WebAssembly.compile(bytes).then((m) => { made = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports.f() + new WebAssembly.Instance(m).exports.f(); })");
+    pump_until(&w, "made === 84");
+    // The page's own collections, and a worker that comes after.
+    assert_eq!(w.eval("let held = []; for (let i = 0; i < 3000; i++) { held.push(new Array(2000).fill(i)); if (held.length > 50) held = []; } got.length = 0; start(\"postMessage('well')\"); 'made'"), "made");
+    pump_until(&w, "got.length === 1");
+    assert_eq!(w.eval("got[0]"), "well");
+}
+
 /// Time goes on while a worker's script runs, on performance.now() as on Date.now(): it stood still but for 5 µs a read,
 /// so that a proof of work told to stop after 20 ms (a captcha's, in its worker) went on for 4,000 of its slices. And a
 /// script that reads the clock without a pause does not put it ahead of the time.
