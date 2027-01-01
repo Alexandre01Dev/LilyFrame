@@ -524,7 +524,9 @@ impl<'a> EngineHost<'a> {
     /// frame, drawn in parts, kept the texture of each of its frames until the page went: 260 MB a second.)
     fn take_dropped(&mut self) {
         for texture in self.images.take_dropped() {
-            self.let_go(texture);
+            if !self.images.is_of_a_board(texture) {
+                self.let_go(texture);
+            }
         }
     }
 
@@ -1136,6 +1138,9 @@ impl EngineHost<'_> {
     fn delete_undrawn(&mut self, textures: Vec<u32>) {
         for texture in textures {
             self.sizes.remove(&texture);
+            if self.images.is_of_a_board(texture) {
+                continue;
+            }
             // SAFETY: a texture this host uploaded, not drawn in the last frame (its list no longer names it).
             unsafe { (self.e.texture_delete)(texture, self.window) };
         }

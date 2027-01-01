@@ -4147,7 +4147,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     #[cfg(target_os = "macos")]
     if giving && std::env::var_os("FROGLIGHT_FILM_COPIES").is_none() {
         // (To be measured beside the other way, each photograph copied to the card.)
-        host.images.boards = boards::of(e, window);
+        host.images.boards = boards::of(e, window, &mut resting);
     }
     // (A window of its own too where the engine writes over a texture: what was drawn from it before keeps its pixels.)
     host.draws_late = args.view_out.is_some() || cfg!(windows);
@@ -7537,6 +7537,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             host.release_undrawn_rasters(u64::MAX);
             let left = host.images.boards_left();
             resting.frame_sent(e, g.given, left);
+            for texture in resting.textures_over() {
+                // SAFETY: a texture made on a surface of the store's (boards.rs), which no frame under way draws from.
+                unsafe { (e.texture_delete)(texture, window) };
+            }
             unsafe { (e.engine_bind_window_framebuffer)(window) };
             film[2] += ms_since(draw_started, Instant::now());
         }

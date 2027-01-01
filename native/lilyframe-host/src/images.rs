@@ -927,14 +927,15 @@ fn off_the_board(board: &mut dyn Board) -> Vec<u8> {
 pub trait Boards: Send + Sync {
     /// One of this size, nobody else's until it is dropped; None when there is none to be had.
     fn take(&self, width: u32, height: u32) -> Option<Box<dyn Board>>;
-    /// The texture that shows one, made on the thread that draws; 0 for none.
-    fn texture(&self, board: &dyn Board) -> u32;
+    /// The texture that shows one, made on the thread that draws the first time and kept with it; 0 for none.
+    fn texture(&self, board: &mut dyn Board) -> u32;
 }
 
 pub trait Board: Send {
     fn size(&self) -> (u32, u32);
-    /// What names its memory to `Boards::texture`.
+    /// What names its memory to `Boards::texture`, and the texture it has since (0: none yet).
     fn handle(&self) -> u64;
+    fn texture(&mut self) -> &mut u32;
     /// Its rows, the first the picture's highest, and how many bytes after it the next begins: blue, green, red, alpha. Whether
     /// `write` wrote them.
     fn write(&mut self, write: &mut dyn FnMut(&mut [u8], usize) -> bool) -> bool;
@@ -2369,7 +2370,7 @@ impl ImageStore {
             return None;
         }
         // (Its corners cut in its pixels, or a card that shows none of it: copied out of it.)
-        let shown = board.as_deref().filter(|_| rounded.is_none()).and_then(|b| Some(self.boards.as_ref()?.texture(b)).filter(|&t| t != 0));
+        let shown = board.as_deref_mut().filter(|_| rounded.is_none()).and_then(|b| Some(self.boards.as_ref()?.texture(b)).filter(|&t| t != 0));
         if shown.is_none() && let Some(mut b) = board.take() {
             rgba = off_the_board(&mut *b);
         }
@@ -2805,6 +2806,11 @@ impl ImageStore {
         }
         self.wanted = still;
         out
+    }
+
+    /// Whether a texture is a board's, which keeps it for its next picture: not the host's to delete.
+    pub fn is_of_a_board(&self, texture: u32) -> bool {
+        self.shown_boards.iter().any(|(t, _)| *t == texture)
     }
 
     /// The boards no texture of the store shows any more: the host's to keep until its card has drawn the frames that did.
