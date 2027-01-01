@@ -294,7 +294,7 @@ static SAID_NATIVE: AtomicBool = AtomicBool::new(false);
 fn made_native(file: &str, took: Duration) -> Option<String> {
     (!SAID_NATIVE.swap(true, Ordering::Relaxed)).then(|| {
         format!(
-            "{file} was made native code in {:.1} s, because this frog comes without the library that runs a page as it is written ({}). It will be at each save: the first one is the longest",
+            "{file} was made native code in {:.1} s, because this frog comes without the library that runs a page as it is written ({}). It will be at each save: the first one is the longest. Native code has no limits: a loop without an end is not stopped",
             took.as_secs_f64(),
             library::library_name("fletvm_dom")[0]
         )
