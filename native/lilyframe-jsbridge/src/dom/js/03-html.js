@@ -2528,11 +2528,17 @@
     if (sz) return remember(svgRecord({ url: href, w: sz[0], h: sz[1], from: 'kept', key: raw, held: 0, shown: true, cors, tainted: !cors }, svgSidesOf(bytes)));
     return null;
   }
-  // A data: URL's payload as N.imageInfo and N.imageDecode take it (base64 as it is, other text as its bytes), or null.
+  // A data: URL's payload as N.imageInfo and N.imageDecode take it (base64 as it is, other text as its bytes), or null. Its
+  // fragment is none of it: `…ggg==#2` was no base64, and no picture. (A drawing is written with a bare `#` in its colours, and
+  // still shows: what follows its last `>` is the fragment.)
   function dataImageSource(href) {
-    const m = /^data:([^,]*?)(;\s*base64\s*)?,(.*)$/is.exec(href);
+    const m = /^data:([^,]*?)(?:(;\s*base64\s*),([^#]*)|,(.*)$)/is.exec(href);
     if (!m) return null;
-    if (!m[2]) return percentDecodeBytes(m[3]);
+    if (!m[2]) {
+      const text = m[4], end = Math.max(text.lastIndexOf('>'), text.lastIndexOf('%3E'), text.lastIndexOf('%3e'));
+      const fragment = end < 0 ? -1 : text.indexOf('#', end);
+      return percentDecodeBytes(fragment < 0 ? text : text.slice(0, fragment));
+    }
     return m[3].includes('%') ? bytesToBinary(percentDecodeBytes(m[3])) : m[3];
   }
   // The page's own origin, as the host gave it: none ('null') where it says so (a sandbox without allow-same-origin, a

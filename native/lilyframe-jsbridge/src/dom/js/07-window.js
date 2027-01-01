@@ -1745,7 +1745,7 @@
       return blob ? { status: 200, statusText: 'OK', headers: { 'content-type': blob.type }, bytes: blobData.get(blob).bytes } : null;
     }
     if (url.startsWith('data:')) {
-      const m = /^data:([^,]*?)(;base64)?,(.*)$/s.exec(url);
+      const m = /^data:([^,]*?)(;base64)?,([^#]*)/s.exec(url); // (without its fragment)
       if (!m) return null;
       const data = m[2] ? Uint8Array.from(atobImpl(m[3]), (c) => c.charCodeAt(0)) : percentDecodeBytes(m[3]);
       return { status: 200, statusText: 'OK', headers: { 'content-type': m[1] || 'text/plain;charset=US-ASCII' }, bytes: data };

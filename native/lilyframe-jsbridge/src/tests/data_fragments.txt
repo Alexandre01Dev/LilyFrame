@@ -1,0 +1,4 @@
+a_picture: load 2x2 | load 2x2 | load 2x2 | load 2x2 | error 0x0
+a_drawing: load 5x4 | load 5x4 | load 5x4
+fetched: a | a#b | ab | 
+a_script: 1 | 3

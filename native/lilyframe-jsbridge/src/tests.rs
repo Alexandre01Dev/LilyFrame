@@ -957,6 +957,13 @@ fn the_load_of_a_resource_is_heard_by_whoever_listens() {
     cases_as_chromium(include_str!("tests/load_listeners.js"), include_str!("tests/load_listeners.txt"));
 }
 
+/// The fragment of a data: address is no part of the picture, the script or the text in it (tests/data_fragments.js, run in
+/// Chromium too).
+#[test]
+fn a_data_address_is_read_without_its_fragment() {
+    cases_as_chromium(include_str!("tests/data_fragments.js"), include_str!("tests/data_fragments.txt"));
+}
+
 /// What a lazy image says of itself until it is near the window, and what makes it ask: the test's page has no window, its
 /// host says that an image is near once it has a `data-near` (whose style brings it there in Chromium).
 #[test]

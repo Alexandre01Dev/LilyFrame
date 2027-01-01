@@ -545,7 +545,7 @@
     return typeof text === 'string' ? text : undefined;
   }
   function hostFetchData(href) {
-    const m = /^data:([^,]*?)(;base64)?,(.*)$/s.exec(href);
+    const m = /^data:([^,]*?)(;base64)?,([^#]*)/s.exec(href); // (without its fragment)
     if (!m) return null;
     return m[2] ? Uint8Array.from(atobImpl(m[3]), (c) => c.charCodeAt(0)) : percentDecodeBytes(m[3]);
   }
