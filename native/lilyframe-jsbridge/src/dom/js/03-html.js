@@ -2266,12 +2266,28 @@
     if (!rec || !rec.holders) return;
     rec.holders.delete(state);
     if (rec.holders.size > 0) return;
+    if (blobImages.get(rec.url) === rec.holders) return queueTask(() => blobImageLeft(rec.url));
     queueTask(() => {
       const known = imageResources.get(rec.name);
       if (!rec.holders || rec.holders.size > 0 || known && known !== rec) return;
       if (known) { imageResources.delete(rec.name); imageResourceBytes -= rec.held; }
       hostCall('image.forget', rec.asked);
     });
+  }
+  // A blob: URL's image once its URL is revoked and no img has it any more: a page that shows a camera's pictures so, one URL
+  // each, kept the last 64 MB of them, here and at the host. (What a style shows of it, the host knows.)
+  const blobImages = new Map(); // blob: URL the host was given the image of -> the states of the imgs that have it
+  function holdersOfBlob(url) {
+    let holders = blobImages.get(url);
+    if (!holders) blobImages.set(url, (holders = new Set()));
+    return holders;
+  }
+  function blobImageLeft(url) {
+    if (blobURLs.has(url) || blobImages.get(url)?.size !== 0) return;
+    blobImages.delete(url);
+    const known = imageResources.get(url);
+    if (known) { imageResources.delete(url); imageResourceBytes -= known.held; }
+    hostCall('image.revoke', url);
   }
   function rememberImage(rec) {
     const name = rec.name ?? rec.url;
@@ -2316,11 +2332,11 @@
   // background stayed blank: an img of the URL gave the host its bytes, nothing else did. A raster image by its bytes
   // (its header, natively, whatever the Blob's type says: Blink's decoders sniff it), an SVG by its type
   // (image/svg+xml, as Blink takes an SVG image), at most MAX_REMOTE_IMAGE_BYTES. A revoked URL's image stays with the
-  // host: what was shown of it stays shown (its FIFO lets it go). `record`: blobData's { bytes, type }.
+  // host while an img has it or a style shows it (`blobImageLeft`). `record`: blobData's { bytes, type }.
   function putBlobImage(url, record) {
     if (!record || !record.length || record.length > MAX_REMOTE_IMAGE_BYTES) return;
     if (!isSvgType(record.type) && !imageInfoOf(record.bytes)) return;
-    putHostImage(url, record.bytes);
+    if (putHostImage(url, record.bytes)) holdersOfBlob(url);
   }
   function rememberRemoteImage(key, value) {
     if (!remoteImageCache.has(key) && remoteImageCache.size >= MAX_REMOTE_IMAGE_CACHE) {
@@ -2405,8 +2421,9 @@
       const { bytes } = blob, info = imageInfoOf(bytes), sides = info || !isSvgType(blob.type) ? null : svgSidesOf(bytes);
       if (!info && !sides) return null;
       const sz = putHostImage(raw, bytes);
-      if (info) return rememberImage({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'bytes', bytes, held: bytes.length, shown: !!sz });
-      return rememberImage(svgRecord({ url: href, from: 'bytes', bytes, held: bytes.length, shown: !!sz }, sides));
+      const holders = holdersOfBlob(href);
+      if (info) return rememberImage({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'bytes', bytes, held: bytes.length, shown: !!sz, holders });
+      return rememberImage(svgRecord({ url: href, from: 'bytes', bytes, held: bytes.length, shown: !!sz, holders }, sides));
     }
     if (href.startsWith('data:')) {
       // Its bytes sniffed whatever type it says (Blink's decoders know a format by its signature); an SVG only by its type.

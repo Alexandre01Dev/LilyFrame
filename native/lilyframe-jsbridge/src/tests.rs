@@ -33,6 +33,7 @@ mod media_elements;
 
 /// An `<img>` of another origin, asked for by the host once (dom/js/03-html.js).
 mod foreign_images;
+mod blob_images;
 /// What a page's requests say of it, by its `<meta name=referrer>` and its elements' `referrerpolicy`.
 mod referrer_policies;
 mod svg_scripts;

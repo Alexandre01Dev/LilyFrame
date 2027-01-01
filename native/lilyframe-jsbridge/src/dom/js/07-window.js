@@ -995,7 +995,7 @@
       putBlobImage(id, blobData.get(blob));
       return id;
     }
-    static revokeObjectURL(url) { url = String(url); blobURLs.delete(url); if (mediaApi) mediaApi.revoke(url); }
+    static revokeObjectURL(url) { url = String(url); blobURLs.delete(url); blobImageLeft(url); if (mediaApi) mediaApi.revoke(url); }
     get href() { return serializeURL(urlRecords.get(this)); }
     set href(v) {
       const r = parseURL(String(v), null);
