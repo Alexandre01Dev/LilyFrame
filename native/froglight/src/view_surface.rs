@@ -842,6 +842,8 @@ pub struct Pool {
     /// Surfaces destroyed since the last frame (another size): the window lets go of them.
     dropped: Vec<u32>,
     drawing: Option<usize>,
+    /// How many there may be (0: `MAX_SURFACES`).
+    most: usize,
 }
 
 /// (The system holds a surface for one or two refreshes more after the window gave it back. With three, a page that
@@ -850,6 +852,17 @@ pub struct Pool {
 pub const MAX_SURFACES: usize = 4;
 
 impl Pool {
+    /// One of up to `most` surfaces (give_frames.rs).
+    pub fn of(most: usize) -> Pool {
+        let mut pool = Pool::default();
+        pool.most = most;
+        pool
+    }
+
+    fn most(&self) -> usize {
+        if self.most == 0 { MAX_SURFACES } else { self.most }
+    }
+
     /// A framebuffer `w` by `h` to draw the next frame into (None: every surface is on screen or on its way).
     pub fn acquire(&mut self, w: i32, h: i32) -> Result<Option<u32>, String> {
         // (Surfaces of another size, free: gone, the window told.)
@@ -870,7 +883,7 @@ impl Pool {
             self.drawing = Some(i);
             return Ok(Some(self.slots[i].fbo));
         }
-        if self.slots.len() >= MAX_SURFACES {
+        if self.slots.len() >= self.most() {
             self.drawing = None;
             return Ok(None);
         }
@@ -889,7 +902,7 @@ impl Pool {
 
     /// Whether every surface is on screen or on its way: a frame would have none to be drawn into.
     pub fn full(&self) -> bool {
-        self.slots.len() >= MAX_SURFACES && !self.slots.iter().any(Slot::free)
+        self.slots.len() >= self.most() && !self.slots.iter().any(Slot::free)
     }
 
     /// The surface acquired, filled by `f` rather than drawn into (its bytes, and those of a row).

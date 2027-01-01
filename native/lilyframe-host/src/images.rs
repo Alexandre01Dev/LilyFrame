@@ -683,6 +683,11 @@ pub struct ImageStore {
     /// What is asked for is not in the window yet, but about to be (`Host::pictures_ahead`): it is given the room and the
     /// decoders the pictures seen leave, and gives them back as soon as one needs them.
     pub ahead: bool,
+    /// The page's frames are given one by one (froglight's give_frames.rs): a film decodes as many pictures as it has, the
+    /// person who made it having asked for it. (Until the page's limit is one of a pace, not of its whole life.)
+    pub frames_given: bool,
+    /// The pictures asked for ahead by the page's scripts and not come yet (`want`).
+    wanted: VecDeque<String>,
     /// Where each address asked so far may be read from (`raster_address`'s answer, None: nowhere), found once: the
     /// file system is asked for an address never seen only, not at every draw (É1 of the check of 61935a0: two
     /// canonicalize a draw, 0.3 ms: a file named 10,000 times took 5.3 s a frame for ever). `address_checks` counts
@@ -809,7 +814,30 @@ struct Decoding {
     /// sizes has one worker at a time, whose pixels are not the other size's.
     at: Option<(u32, u32)>,
     at_asked: u64,
+    /// Asked for by a script before the page draws it (`ImageStore::want`): kept until it is drawn, `UNDRAWN` at the longest.
+    ahead: bool,
+    /// What came, looked at by who asked for it ahead and not taken by the paint yet.
+    came: Option<Option<Decoded>>,
 }
+
+impl Decoding {
+    /// Whether its worker is done: with its pixels, or without any.
+    fn done(&mut self, most: std::time::Duration) -> Option<bool> {
+        if self.came.is_none() {
+            self.came = match self.pixels.try_recv() {
+                Ok(decoded) => Some(decoded),
+                Err(std::sync::mpsc::TryRecvError::Empty) if self.since.elapsed() <= most => None,
+                Err(_) => Some(None),
+            };
+        }
+        self.came.as_ref().map(Option::is_some)
+    }
+}
+
+/// The bytes of pictures asked for ahead and not drawn yet that a page may have at once: the next ones wait their turn.
+pub const AHEAD_BYTES: u64 = 256 << 20;
+/// How long a picture asked for ahead is kept while nothing draws it.
+const UNDRAWN: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// A raster image decoded by a worker: its natural size, and its pixels at the size they are kept at (its own, or the
 /// smaller one it was asked at: `width`, `height`).
@@ -831,6 +859,26 @@ pub const PAGE_DECODED_PIXELS: u64 = 1 << 32;
 /// The raster images decoded at once: the others wait (each may hold `decode::MAX_PIXELS` of RGBA while it is decoded,
 /// and the system's codec as much again).
 pub const DECODES_AT_ONCE: usize = 2;
+/// The same, as it is now: more when the page's frames are given one by one, each waiting for its pictures.
+static AT_ONCE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(DECODES_AT_ONCE);
+/// How many decodes have ended, for whoever waits for one.
+static ENDED: (Mutex<u64>, std::sync::Condvar) = (Mutex::new(0), std::sync::Condvar::new());
+
+/// The pictures decoded at once from now on.
+pub fn decode_at_once(most: usize) {
+    AT_ONCE.store(most.max(1), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// How many decodes have ended.
+pub fn decodes_ended() -> u64 {
+    *ENDED.0.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Waits until more than `seen` decodes have ended, `most` at the longest.
+pub fn wait_decoded(seen: u64, most: std::time::Duration) {
+    let ended = ENDED.0.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = ENDED.1.wait_timeout_while(ended, most, |n| *n <= seen);
+}
 /// An image of more pixels than this is uploaded no larger than it is drawn, whatever `displayed` says (a 10 px image
 /// of a file declaring 8,000 by 8,000 asked 256 MB of texture).
 pub const NATURAL_TEXTURE_PIXELS: u64 = 1 << 22;
@@ -976,6 +1024,8 @@ impl ImageStore {
             raster_texture_pixels: 0,
             most_raster_pixels: PAGE_TEXTURE_PIXELS,
             ahead: false,
+            frames_given: false,
+            wanted: VecDeque::new(),
             raster_decoded_pixels: 0,
             addresses: RefCell::new(SharedMap::default()),
             address_checks: std::cell::Cell::new(0),
@@ -1102,7 +1152,7 @@ impl ImageStore {
     /// only those whose file is still to be read go, and none once a page has spent half its decodes. An animated one
     /// keeps its own.
     fn release_rasters(&mut self, max: u64, since: u64) -> (Vec<u32>, u64) {
-        if self.raster_decoded_pixels > PAGE_DECODED_PIXELS / 2 {
+        if !self.frames_given && self.raster_decoded_pixels > PAGE_DECODED_PIXELS / 2 {
             return (Vec::new(), 0);
         }
         let mut undrawn: Vec<(u64, String, u32)> = self
@@ -1139,7 +1189,7 @@ impl ImageStore {
     /// textures may hold once the ones scrolled past have given their place; and while the page may still decode again
     /// what it lets go.
     fn room_ahead(&mut self, pixels: u64) -> bool {
-        if self.raster_decoded_pixels > PAGE_DECODED_PIXELS / 2 {
+        if !self.frames_given && self.raster_decoded_pixels > PAGE_DECODED_PIXELS / 2 {
             return false;
         }
         let coming: u64 = self.decoding.keys().filter_map(|k| self.raster_size(k)).map(|(w, h)| u64::from(w) * u64::from(h)).sum();
@@ -1687,12 +1737,9 @@ impl ImageStore {
                 // (The size it is made for is still drawn: that one takes it.)
                 return None;
             }
-            let decoded = match coming.pixels.try_recv() {
-                Ok(decoded) => decoded,
-                Err(std::sync::mpsc::TryRecvError::Empty) if coming.since.elapsed() <= self.decode_time => return None,
-                // Too slow, or its worker gone: not shown (the worker ends on its own, its place kept until then).
-                Err(_) => None,
-            };
+            // (Too slow, or its worker gone: not shown; the worker ends on its own, its place kept until then.)
+            coming.done(self.decode_time)?;
+            let decoded = coming.came.take().flatten();
             let (took, at) = (coming.since.elapsed().as_millis(), coming.at);
             self.decoding.remove(address);
             match &decoded {
@@ -1710,16 +1757,17 @@ impl ImageStore {
             return None;
         };
         let pixels = u64::from(width) * u64::from(height);
-        if self.raster_decoded_pixels.saturating_add(pixels) > PAGE_DECODED_PIXELS {
+        if !self.frames_given && self.raster_decoded_pixels.saturating_add(pixels) > PAGE_DECODED_PIXELS {
             trace_image!("budget", address, "{}: refused, the page decoded {} pixels already", traced(address), self.raster_decoded_pixels);
             self.queued.remove(address);
             self.refused.insert(address.to_owned());
             return None;
         }
         let frame = self.frame;
-        self.decoding.retain(|_, d| d.asked + UNASKED >= frame);
+        self.decoding.retain(|_, d| if d.ahead { d.since.elapsed() < UNDRAWN } else { d.asked + UNASKED >= frame });
         // A worker's place, taken here and given back by the worker when it ends.
-        let taken = DECODING.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < DECODES_AT_ONCE).then_some(n + 1)).is_ok();
+        let most = AT_ONCE.load(Ordering::Relaxed);
+        let taken = DECODING.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < most).then_some(n + 1)).is_ok();
         if !taken && self.ahead {
             // (Asked for again by the next frame that still comes to it: nothing waits for it.)
             return None;
@@ -1782,6 +1830,9 @@ impl ImageStore {
                 Some(Decoded { natural, width, height, rgba, motion })
             });
             let _ = send.send(decoded);
+            drop(_place);
+            *ENDED.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+            ENDED.1.notify_all();
         });
         if worker.is_err() {
             DECODING.fetch_sub(1, Ordering::SeqCst);
@@ -1789,7 +1840,7 @@ impl ImageStore {
             return None;
         }
         self.raster_decoded_pixels += pixels;
-        let coming = Decoding { pixels: receive, since: std::time::Instant::now(), asked: self.frame, at: shrunk, at_asked: self.frame };
+        let coming = Decoding { pixels: receive, since: std::time::Instant::now(), asked: self.frame, at: shrunk, at_asked: self.frame, ahead: false, came: None };
         self.decoding.insert(address.to_owned(), coming);
         None
     }
@@ -2487,6 +2538,66 @@ impl ImageStore {
     pub fn pending_count(&self) -> usize {
         let settling = self.settling.values().filter(|(_, last)| last.elapsed() < SETTLE_GAP).count();
         self.rendering.len() + settling + self.decoding.len() + self.queued.len()
+    }
+
+    /// How many pictures the last frame drew that are not there yet: what a frame given to who asked for it waits for.
+    pub fn pending_drawn(&self) -> usize {
+        self.queued.len() + self.decoding.values().filter(|d| d.asked == self.frame).count()
+    }
+
+    /// A picture a script asks for before the page draws it (`img.decode()`), by the address the page draws it by: decoded on
+    /// a worker and kept for the paint, which takes it without waiting. Who asked is told by `wanted_came`.
+    pub fn want(&mut self, address: String) {
+        if !self.wanted.contains(&address) {
+            self.wanted.push_back(address);
+        }
+    }
+
+    /// Whether a picture asked for ahead is still to come.
+    pub fn wants(&self) -> bool {
+        !self.wanted.is_empty()
+    }
+
+    /// The pictures asked for ahead begun, as far as there is room for them (`AHEAD_BYTES`) and a worker; those that came since
+    /// the last time, true when they can be drawn without waiting.
+    pub fn wanted_came(&mut self) -> Vec<(String, bool)> {
+        let mut out = Vec::new();
+        let mut held: u64 = self.decoding.iter().filter(|(_, d)| d.ahead).filter_map(|(a, _)| self.raster_size(a)).map(|(w, h)| u64::from(w) * u64::from(h) * 4).sum();
+        let mut still = VecDeque::new();
+        while let Some(address) = self.wanted.pop_front() {
+            if self.uploaded.contains_key(&address) {
+                out.push((address, true));
+                continue;
+            }
+            if self.refused.contains(&address) {
+                out.push((address, false));
+                continue;
+            }
+            if let Some(coming) = self.decoding.get_mut(&address) {
+                match coming.done(self.decode_time) {
+                    Some(there) => out.push((address, there)),
+                    None => still.push_back(address),
+                }
+                continue;
+            }
+            let Some((w, h)) = self.raster_size(&address) else {
+                out.push((address, false));
+                continue;
+            };
+            let bytes = u64::from(w) * u64::from(h) * 4;
+            if held == 0 || held + bytes <= AHEAD_BYTES {
+                let was = std::mem::replace(&mut self.ahead, true);
+                let _ = self.raster_pixels(&address, None);
+                self.ahead = was;
+                if let Some(coming) = self.decoding.get_mut(&address) {
+                    (coming.ahead, coming.asked, coming.at_asked) = (true, 0, 0);
+                    held += bytes;
+                }
+            }
+            still.push_back(address);
+        }
+        self.wanted = still;
+        out
     }
 
     /// How many raster images are being decoded, or decoded and not drawn yet.

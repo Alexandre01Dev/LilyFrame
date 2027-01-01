@@ -851,6 +851,11 @@ pub struct View {
     /// Its host opens another page of its site in its place when its scripts ask (`Scripts::take_navigation`): said before
     /// its scripts start. Else that is the host's to decide, later: the page goes on being read meanwhile.
     pub opens_pages: bool,
+    /// The host tells the page's scripts when a picture they ask for ahead is there (`img.decode()`): `take_wanted_pictures`
+    /// each turn, then `Scripts::pictures_decoded`.
+    pub settles_pictures: bool,
+    /// The pictures asked for so since the last turn: what the page's scripts call each, and the address it is drawn by.
+    pub(crate) wanted_pictures: Vec<(String, String)>,
     /// The main document's title as its scripts say it (the JS bridge's `title`), for the window's title.
     pub document_title: Option<String>,
     /// The main document's icons as its scripts say them (the JS bridge's `icons`): a JSON array of addresses.
@@ -1688,7 +1693,7 @@ impl View {
         #[rustfmt::skip]
         let View {
             // Who the page is, and what it may: its origin, who it asks as, its sandbox, what the user granted it, the caps it shares.
-            origin, asker, sandboxed, opens_pages, froglet_worlds, math_budget, math_budget_key, media_wanted,
+            origin, asker, sandboxed, opens_pages, settles_pictures, wanted_pictures, froglet_worlds, math_budget, math_budget_key, media_wanted,
             // Its place among the pages around it and its iframes, what each is told of the others, their messages.
             parent_origin, ancestors, within, framed, referrer, frame_withheld, frame_place, top_view, drawn_left, siblings, outer, far, goes, joint, frames_went,
             frame_list,
@@ -1739,6 +1744,7 @@ impl View {
         self.rasters_went(gone.0.into_iter().chain(gone.1).chain(gone.2), frames);
         self.gradients_waited = gradients_waited.given_back();
         (self.origin, self.asker, self.sandboxed, self.opens_pages) = (origin, asker, sandboxed, opens_pages);
+        (self.settles_pictures, self.wanted_pictures) = (settles_pictures, wanted_pictures);
         self.froglet_worlds = froglet_worlds;
         (self.math_budget, self.math_budget_key) = (math_budget, math_budget_key);
         (self.full_said, self.says) = (full_said, says);
@@ -2331,6 +2337,8 @@ impl View {
             says: Vec::new(),
             app_window: None,
             opens_pages: false,
+            settles_pictures: false,
+            wanted_pictures: Vec::new(),
             document_title: None,
             document_icons: None,
             screen: None,
@@ -2592,8 +2600,18 @@ impl View {
         self.animations.rebind_scripts(node_of);
     }
 
+    /// The pictures its scripts asked for ahead since the last time: what they call each, and the address it is drawn by.
+    pub fn take_wanted_pictures(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.wanted_pictures)
+    }
+
+    /// The page's clock led from outside: at `ms` until it is led again (frames given one by one: froglight's give_frames.rs).
+    pub fn lead_clock(&mut self, ms: f64) {
+        self.motion_clock = Some(ms);
+    }
+
     /// The transitions' and animations' clock, in milliseconds.
-    pub(crate) fn motion_now(&self) -> f64 {
+    pub fn motion_now(&self) -> f64 {
         if let Some(parent) = self.motion_clock {
             return parent;
         }

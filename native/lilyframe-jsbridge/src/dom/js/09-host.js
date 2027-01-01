@@ -3510,6 +3510,8 @@
     },
     // Pictures of the web came (what `image.coming` was asked for each, tabs between them): the images that wait for them
     // ask again, in a task.
+    // The pictures asked for ahead (`image.decode`) that the host can draw now, or cannot have.
+    __lily_pictures_decoded(text) { picturesDecoded(text); return ''; },
     __lily_pictures_come(text) { queueTask(() => askLateImages(text.split('\t'))); },
     // The host laid the page out again (an image's size arrived, a transition or an animation moved a box): the
     // intersection and resize observers look again at the next frame, as a browser's do at each rendering.

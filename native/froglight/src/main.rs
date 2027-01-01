@@ -115,6 +115,8 @@ mod kept_picture;
 #[cfg(any(target_os = "macos", windows))]
 mod view_out;
 #[cfg(target_os = "macos")]
+mod give_frames;
+#[cfg(target_os = "macos")]
 mod view_surface;
 #[cfg(target_os = "macos")]
 mod canvas_surfaces;
@@ -668,6 +670,9 @@ struct Args {
     /// `--view-out <socket>` (macOS): this window is a WebContentsView's page host, its page shown by the window its view
     /// is in, which connects to that socket (view_out.rs); its own window is never shown.
     view_out: Option<String>,
+    /// `--give-frames <fd>,<service>` (macOS): the page's frames given one by one to the program that started this one, in
+    /// surfaces both see (give_frames.rs); no window.
+    give_frames: Option<String>,
     /// `--frames-out <name>` (Windows): this hidden window's frames handed to the process that made the shared section
     /// `name` (frames_out.rs: unbound-cef's windowless browsers).
     frames_out: Option<String>,
@@ -1463,6 +1468,7 @@ fn parse() -> Result<Args, String> {
         prepare_window: false,
         warm: false,
         view_out: None,
+        give_frames: None,
         frames_out: None,
         frames_rate: None,
         project_window: ProjectWindowArgs::default(),
@@ -1617,6 +1623,7 @@ fn parse() -> Result<Args, String> {
                 unsafe { std::env::set_var("LILYFRAME_USER_AGENT", agent.trim()) };
             }
             "--view-out" => a.view_out = Some(value(&mut i)?),
+            "--give-frames" => a.give_frames = Some(value(&mut i)?),
             "--frames-out" => a.frames_out = Some(value(&mut i)?),
             "--frames-rate" => a.frames_rate = Some(value(&mut i)?.parse().map_err(|_| "--frames-rate <frames a second>")?),
             // (Before the capabilities: `--grant clipboard-read`, a script reading the clipboard during a gesture.)
@@ -3091,8 +3098,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // (A page host's: no window at all, `no_window`, on Metal. FROGLIGHT_PAGE_RENDERER=opengl: on OpenGL, its window going on
     // with Metal; FROG_RENDERER=opengl: both. FROGLIGHT_PAGE_WINDOW=1: the hidden window it had, on OpenGL too.)
     #[cfg(target_os = "macos")]
-    if args.view_out.is_some()
-        && args.electron.is_some()
+    if (args.view_out.is_some() && args.electron.is_some() || args.give_frames.is_some())
         && args.capture.is_none()
         && args.renderer.is_none_or(|r| r == 0 || r == 2)
         && std::env::var_os("FROG_RENDERER").is_none_or(|r| r == "opengl" || r == "gl" || r == "metal")
@@ -3909,7 +3915,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let window = android::create_window(e, &title);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     // (UNSEEN: a page host's.)
-    let unseen_window = cfg!(any(target_os = "macos", windows)) && args.view_out.is_some() && adopted.is_none() && early_window.is_none();
+    let unseen_window = cfg!(any(target_os = "macos", windows)) && (args.view_out.is_some() || args.give_frames.is_some()) && adopted.is_none() && early_window.is_none();
     #[cfg(target_os = "macos")]
     if unseen_window {
         page_wait::start();
@@ -4047,6 +4053,20 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         view_out = None;
         lilyframe_host::electron::send_event("{\"ev\":\"view-out-failed\",\"why\":\"the renderer shares no frames\"}");
     }
+    // The page's frames given one by one (give_frames.rs).
+    #[cfg(target_os = "macos")]
+    let mut giver = match &args.give_frames {
+        Some(_) if !view_surface::can_draw() => return Err("--give-frames: the renderer draws into no surface".into()),
+        Some(to) => Some(give_frames::Giver::open(to)?),
+        None => None,
+    };
+    #[cfg(target_os = "macos")]
+    if giver.is_some() {
+        // (The film waits for its pictures, and nothing else of this process works meanwhile: as many at once as there are
+        // cores.)
+        lilyframe_host::images::decode_at_once(std::thread::available_parallelism().map_or(4, |n| n.get()));
+    }
+    let giving = args.give_frames.is_some();
     // An Electron window: its views' pages that run in page hosts shown over its page, from the surfaces they share with
     // it (view_surface.rs), when its content view has a layer to put them on.
     #[cfg(target_os = "macos")]
@@ -4096,7 +4116,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         if let Some(v) = view_out.as_mut() {
             v.meet();
         }
-        view_sizes(&view_out)
+        // (A film's: the size asked for, in pixels.)
+        if giving { Some((width, height, width, height)) } else { view_sizes(&view_out) }
     };
     #[cfg(not(any(target_os = "macos", windows)))]
     let of_view = None;
@@ -4110,6 +4131,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     lilyframe_host::set_screen_scale(f64::from(scale));
     let mut host = host::EngineHost::new(e, window, scale, ImageStore::new(std::mem::take(&mut opened.images)));
     host.images.displayed = args.images_displayed;
+    host.images.frames_given = giving;
     // (A window of its own too where the engine writes over a texture: what was drawn from it before keeps its pixels.)
     host.draws_late = args.view_out.is_some() || cfg!(windows);
     host.reuses_textures = host.draws_late;
@@ -4127,7 +4149,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // (An SVG the bundle names by its address: read from that folder only.)
     host.images.set_root(view.frame_site.as_ref().map(|s| s.root.as_str()));
     // A capture runs transitions and animations on a clock of its own, a 60th of a second a frame (as LilyFrameDesktop).
-    view.motion_virtual_clock = capture.is_some();
+    view.motion_virtual_clock = capture.is_some() || giving;
     // The iframes' pages run their scripts each in a world of the JS bridge, when it is there (as the page's own), with
     // nothing granted: an iframe inherits no capability from its page (C3, audit 2026-11-25), but the memory the page's
     // scripts were granted (`frame_caps`: an iframe's page has the page's, never more).
@@ -4186,7 +4208,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }) as lilyframe_host::view_pages::PageWorlds
         });
         let mut pages = lilyframe_host::view_pages::ViewPages::new(worlds, grants.clone(), ViewOptions { wheel_zoom: args.wheel_zoom, ..view_page_options.clone() });
-        pages.virtual_clock = capture.is_some();
+        pages.virtual_clock = capture.is_some() || giving;
         // The logic of a page of the app's own whose main process grants it that (unbound-electron's viewGiven): that grant
         // alone, nothing else of the window's.
         let channel = args.channel.clone();
@@ -4283,7 +4305,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let snapshot_for = |w: i32, h: i32| -> Option<std::path::PathBuf> {
         let site = args.site.as_deref()?;
         // Snapshots are shared across launches and do not key on a custom font or its glyph coverage.
-        if application.is_some() || capture.is_some() || !snapshot::enabled() || args.inspector_window || lilyframe_host::font_fallback::emoji_file().is_some() {
+        if application.is_some() || capture.is_some() || giving || !snapshot::enabled() || args.inspector_window || lilyframe_host::font_fallback::emoji_file().is_some() {
             return None;
         }
         snapshot::path(site, &args.page, w, h)
@@ -4372,6 +4394,11 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         started.elapsed().as_millis()
     );
 
+    // The pictures asked for ahead and not come yet: the address each is drawn by, and what the scripts call it.
+    let mut wanted_names: Vec<(String, String)> = Vec::new();
+    // (Where a film's time goes: its scripts, its layout, its paint, in milliseconds.)
+    #[cfg(target_os = "macos")]
+    let (mut film, mut asks_page) = ([0f64; 3], false);
     let mut list = DrawList::new();
     // The memory budget: its accounts pushed from this loop, its releasers run between frames (`memory_budget`).
     let memory = memory_budget_start(&args);
@@ -5880,6 +5907,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             woken || dirty || step_due || (unseen && (settle > 0 || (world.is_some() && scripts.is_none())))
         } else {
             capture.is_some()
+                || giving
                 || bench.is_some()
                 || args.self_test
                 || args.redraw_always
@@ -6208,7 +6236,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         // Soon after a picture, the screen may have no room for this one: asked while it is made (screen_room.rs).
         let may_wait = slow_presents.since_last(now) < SlowPresents::GAP && !unseen && !hidden_window;
         #[cfg(any(target_os = "macos", windows))]
-        let may_wait = may_wait && view_out.is_none();
+        let may_wait = may_wait && view_out.is_none() && !giving;
         if may_wait {
             #[cfg(windows)]
             screen_room.ask_chain(e, window);
@@ -6223,7 +6251,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         // The frame.
         built_since_trim |= trimmed && !blind;
         #[cfg(any(target_os = "macos", windows))]
-        let of_view = view_sizes(&view_out);
+        let of_view = if giving { Some((width, height, width, height)) } else { view_sizes(&view_out) };
         #[cfg(not(any(target_os = "macos", windows)))]
         let of_view = None;
         (fb_w, fb_h, win_w, win_h) = of_view.unwrap_or_else(|| window_sizes(e, window));
@@ -6649,6 +6677,31 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 eprintln!("open: {e}");
             }
         }
+        // The next frame asked for: the page's clock set, the page told.
+        #[cfg(target_os = "macos")]
+        if let Some(g) = giver.as_mut()
+            && let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut())
+        {
+            let still = view.frames >= 3 && !s.awaits(w as &mut dyn lilyframe_host::scripts::JsWorld) && host.images.pending_count() == 0;
+            if g.loaded(still) {
+                let Some((asked, clock)) = g.next(view.motion_now()) else {
+                    eprintln!(
+                        "frames given: {} drawn, {} the same as the one before; waited {:.0} ms to be asked, {:.0} ms for pictures, {:.0} ms for a surface; scripts {:.0} ms, layout {:.0} ms, paint {:.0} ms",
+                        g.given, g.same, g.waited[0], g.waited[1], g.waited[2], film[0], film[1], film[2]
+                    );
+                    cpuprof::report();
+                    break;
+                };
+                view.lead_clock(clock);
+                let since = Instant::now();
+                if !std::mem::replace(&mut asks_page, true) {
+                    // (A page that has no such function goes by its clock.)
+                    let _ = lilyframe_host::scripts::JsWorld::eval(w, "globalThis.lilyframeFrame ??= () => '';", "froglight:give-frames");
+                }
+                s.call_function(w, &mut view, "lilyframeFrame", &format!("{{\"n\":{},\"num\":{},\"den\":{}}}", asked.n, asked.num, asked.den));
+                film[0] += ms_since(since, Instant::now());
+            }
+        }
         list.clear();
         let frame_started = Instant::now();
         host.scripts_draw();
@@ -6821,6 +6874,31 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         if turn.is_none() {
             continue;
         }
+        // The pictures its scripts ask for ahead (`img.decode()`): decoded by the store that draws them, the scripts told when they
+        // are there.
+        view.settles_pictures = true;
+        for (name, address) in view.take_wanted_pictures() {
+            host.images.want(address.clone());
+            wanted_names.push((address, name));
+        }
+        if !wanted_names.is_empty() {
+            let mut told = Vec::new();
+            for (address, there) in host.images.wanted_came() {
+                wanted_names.retain(|(of, name)| {
+                    if *of == address {
+                        told.push((name.clone(), there));
+                    }
+                    *of != address
+                });
+            }
+            if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut())
+                && !told.is_empty()
+                && of_page!(s.pictures_decoded(w, &mut view, &told)).is_none()
+            {
+                continue;
+            }
+            settle = settle.max(1);
+        }
         // Scrolled by its window, or not its window's to move: drawn where the fingers are by now, its scripts having taken their
         // time, or it would be seen to step back.
         #[cfg(any(target_os = "macos", windows))]
@@ -6933,7 +7011,29 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         #[cfg(any(target_os = "android", target_os = "ios"))]
         android::begin_page(&mut list);
         host.font_reporter = host::FontReporter::Page;
-        let Some(page_drawn) = of_page!(view.frame(&mut host, &mut list, bounds, scale * device_scale)) else { continue };
+        #[cfg(target_os = "macos")]
+        let mut ended = lilyframe_host::images::decodes_ended();
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        let Some(mut page_drawn) = of_page!(view.frame(&mut host, &mut list, bounds, scale * device_scale)) else { continue };
+        // A frame given to who asked for it: every picture it shows is there before it is drawn.
+        #[cfg(target_os = "macos")]
+        if let Some(g) = giver.as_mut().filter(|g| g.asked.is_some()) {
+            film[0] += ms_since(frame_started, view_started);
+            film[1] += ms_since(view_started, Instant::now());
+            let since = Instant::now();
+            while page_drawn.is_ok() && host.images.pending_drawn() > 0 && since.elapsed() < Duration::from_secs(20) {
+                lilyframe_host::images::wait_decoded(ended, Duration::from_millis(50));
+                ended = lilyframe_host::images::decodes_ended();
+                list.clear();
+                host.begin_frame();
+                let Some(again) = of_page!(view.frame(&mut host, &mut list, bounds, scale * device_scale)) else { break };
+                page_drawn = again;
+            }
+            g.waited[1] += ms_since(since, Instant::now());
+            if host.images.pending_drawn() > 0 {
+                g.failed("a picture of the page did not come");
+            }
+        }
         #[cfg(target_os = "android")]
         android::sync_text_input(&view, &mut text_input_active, events.iter().any(|e| matches!(e, Event::Button(0, 1, _))));
         #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -7278,7 +7378,29 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         #[cfg(any(target_os = "macos", windows))]
         let rows = moving.as_ref().map_or(rows, |m| m.height);
         #[cfg(any(target_os = "macos", windows))]
+        let given: Option<u32> = None;
+        #[cfg(target_os = "macos")]
+        // (The page loads still: laid out, not drawn. Nor is the picture given last.)
+        if giver.as_mut().is_some_and(|g| g.asked.is_none() || g.is_same(picture)) {
+            last_frame = Instant::now();
+            skipped += 1;
+            frame_done(&mut times, (&mut window_stats, &mut watch), trace_times, view.frames, started, input_started, None);
+            continue;
+        }
+        #[cfg(target_os = "macos")]
+        let given = match giver.as_mut() {
+            Some(g) => match g.begin(fb_w, fb_h) {
+                Ok(fbo) => Some(fbo),
+                Err(why) => {
+                    g.failed(&why);
+                    return Err(format!("--give-frames: {why}"));
+                }
+            },
+            None => given,
+        };
+        #[cfg(any(target_os = "macos", windows))]
         let (out_fbo, clear) = match view_out.as_mut() {
+            None if given.is_some() => (given, 0xFFFF_FFFF),
             Some(vo) => match vo.begin(fb_w, rows) {
                 Some(fbo) => (Some(fbo), view_out::premultiplied(vo.layout.map_or(0xFFFF_FFFF, |l| l.background))),
                 None => {
@@ -7355,6 +7477,16 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 picture.keep(vo, z);
             }
             unsafe { (e.engine_bind_window_framebuffer)(window) };
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(g) = giver.as_mut() {
+            if let Err(why) = g.end() {
+                g.failed(&why);
+                return Err(format!("--give-frames: {why}"));
+            }
+            host.frame_sent();
+            unsafe { (e.engine_bind_window_framebuffer)(window) };
+            film[2] += ms_since(draw_started, Instant::now());
         }
         times.draw += ms_since(draw_started, Instant::now());
         lilyframe_host::blackbox::complete(lilyframe_host::blackbox::host(), c"paint", ms_since(draw_started, Instant::now()));

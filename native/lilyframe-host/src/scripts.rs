@@ -1977,6 +1977,18 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             };
             Some(file.and_then(|f| crate::images::file_image_size(&f)).unwrap_or_else(|| "0".into()))
         }
+        // A picture of the site decoded ahead of its being drawn (`img.decode()`), by the host that draws it: "1" when it will say
+        // once the pixels are there (`__lily_pictures_decoded`); nothing for a host that does not, or a picture that is no file
+        // of the site's.
+        "image.decode" => {
+            if !page || !view.settles_pictures || arg.contains('\n') {
+                return None;
+            }
+            let root = data.site_root.as_deref()?;
+            let file = crate::files::within_site_granted(root, arg, &granted_fs)?;
+            view.wanted_pictures.push((arg.to_owned(), lilyframe_compiler::site::full_path(&file)));
+            Some("1".into())
+        }
         // The site's folder as an address, when a path from the root (`/assets/a.js`, a page's address's) names a file of it:
         // what a module of that name is.
         "site.rooted" => {
@@ -3604,6 +3616,16 @@ impl Running {
             self.call(world, view, "__lily_pictures_come", &came);
         }
         self.pictures_tell_next = started + started.elapsed() * 4;
+    }
+
+    /// The pictures the scripts asked for ahead that came (`View::take_wanted_pictures`), by what they call them: true for one
+    /// that can be drawn without waiting, false for one that cannot be had.
+    pub fn pictures_decoded(&mut self, world: &mut dyn JsWorld, view: &mut View, came: &[(String, bool)]) {
+        if !came.is_empty() {
+            // (No path of a site has a tab.)
+            let told: Vec<String> = came.iter().map(|(name, there)| format!("{}{name}", u8::from(*there))).collect();
+            self.call(world, view, "__lily_pictures_decoded", &told.join("\t"));
+        }
     }
 
     /// When the images that wait for a picture of the web are to be told of those that came (`tell_pictures_come`): None

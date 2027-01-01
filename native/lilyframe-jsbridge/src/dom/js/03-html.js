@@ -2757,8 +2757,24 @@
   function settleDecode(state, resolve, reject) {
     const rec = state && state.rec;
     if (!rec) return reject(decodeRefused());
+    // (A picture of the site: decoded once, by the host that draws it, which says when it can be drawn without waiting.)
+    if (rec.kind === 'raster' && !/^(?:data|blob):/i.test(rec.url) && originOfAddress(rec.url) === ownOrigin()) {
+      const asked = sitePath(rec.url), waiting = picturesDecoding.get(asked);
+      if (waiting) return void waiting.push([resolve, reject]);
+      if (hostCall('image.decode', asked) === '1') return void picturesDecoding.set(asked, [[resolve, reject]]);
+    }
     if (rec.kind === 'raster' && !imagePixelsOf(rec)) return reject(decodeRefused());
     resolve();
+  }
+  // The decode() calls waiting for the host, by the site's path of their picture; what it says of them: each "1" or "0", then
+  // the path, a tab between two.
+  const picturesDecoding = new Map();
+  function picturesDecoded(text) {
+    for (const told of text.split('\t')) {
+      const asked = told.slice(1), waiting = picturesDecoding.get(asked);
+      picturesDecoding.delete(asked);
+      for (const [resolve, reject] of waiting ?? []) if (told[0] === '1') resolve(); else reject(decodeRefused());
+    }
   }
   // What an img has of its image, let go of: one freed with its node, then any other, whose decode() calls are refused.
   function dropImage(id) {
