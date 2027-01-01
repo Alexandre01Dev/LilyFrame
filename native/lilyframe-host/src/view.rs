@@ -21,6 +21,8 @@ use crate::selection::{SelectionStyle, TextSelection};
 
 #[path = "view_gone.rs"]
 mod gone;
+#[path = "view_moving.rs"]
+mod moving;
 #[path = "view_painted.rs"]
 mod painted;
 #[path = "view_transition.rs"]
@@ -218,6 +220,11 @@ pub trait Host: Textures {
     }
     /// What stands for a picture `image` gave none of, at the size it was last drawn at (`ImageStore::meanwhile`).
     fn image_meanwhile(&mut self, _key: &str) -> Option<ImageTexture> {
+        None
+    }
+    /// How many pixels of large gradients `image` can make at once in a frame (`ImageStore::gradients_at_once`), and with `on` it does
+    /// until it is said to be over, not on a worker. None: this host makes none so, or makes all of them so by itself.
+    fn gradients_at_once(&mut self, _on: bool) -> Option<u64> {
         None
     }
     /// Whether an image's raster is being made (a large gradient on a worker): drawn once made.
@@ -1227,6 +1234,7 @@ pub struct View {
     bands_drawn: Vec<usize>,
     /// The large gradients workers make, by the nodes that wait for them; the rasters of nodes that went.
     gradients_waited: gone::Waited,
+    gradients_moving: moving::Moving,
     rasters_gone: gone::Gone,
     rasters_pending: bool,
     /// The pictures drawn, kept for the next frame (`view_painted`).
@@ -1739,7 +1747,7 @@ impl View {
             subtrees_version: _, region_nodes: _, anchored: _, anchor_nodes: _, view_anchored: _, anchor_written: _, core_anchors: _, on_paths: _,
             sticky_for: _, sticky_at: _, sticky_boxes: _, sticky_of: _, sticky_offsets: _, iframes: _, iframe_nodes: _, own_fonts: _, fonts_changed: _,
             animations_started: _, clocks_set: _, late_moments: _, motion_stale: _, motion_stale_lays: _, motion_core_transformed: _, frame_step: _,
-            text_corrected: _, mut shown_rasters, mut twin_rasters, new_rasters: _, mut gradient_bands, bands_drawn: _, mut gradients_waited, rasters_gone, rasters_pending: _, painted: _, late_svgs: _,
+            text_corrected: _, mut shown_rasters, mut twin_rasters, new_rasters: _, mut gradient_bands, bands_drawn: _, mut gradients_waited, gradients_moving: _, rasters_gone, rasters_pending: _, painted: _, late_svgs: _,
             images_decoding: _, previous: _, adoption: _, window_border: _, apart: _,
         } = old;
         (self.transition, self.rasters_let_go) = (transition, rasters_let_go);
@@ -2528,6 +2536,7 @@ impl View {
             gradient_bands: HashMap::new(),
             bands_drawn: Vec::new(),
             gradients_waited: Default::default(),
+            gradients_moving: Default::default(),
             rasters_gone: Default::default(),
             rasters_pending: false,
             painted: painted::PaintedPictures::default(),
@@ -4710,6 +4719,7 @@ impl View {
         let went = (self.shown_rasters.take_gone(&place), self.twin_rasters.take_gone(&place), take_bands(&mut self.gradient_bands, &place));
         self.rasters_went(went.0.into_iter().chain(went.1).chain(went.2), self.frames);
         self.gradients_waited.remap(&place);
+        self.gradients_moving.remap(&place);
         remap_in_place(&mut self.new_rasters, &place);
         self.bands_drawn.clear();
         remap_in_place(&mut self.late_svgs, &place);
@@ -7665,7 +7675,7 @@ impl View {
         }
         let density = scale.max(1.0);
         let mut key = address.to_owned();
-        let mut natural = None;
+        let (mut natural, mut moves) = (None, false);
         if gradient {
             // Drawn at the area's size, as an image without one of its own; along an axis, a strip one pixel thick. No
             // finer than a long side needs: it has no detail, and only its edges are seen.
@@ -7676,6 +7686,15 @@ impl View {
                 Some(true) => pw = 1,
                 Some(false) => ph = 1,
                 None => {}
+            }
+            let pixels = u64::from(pw) * u64::from(ph);
+            if parsed.axis_aligned().is_none() && pixels >= crate::images::WORKER_PIXELS
+                && let Some(most) = host.gradients_at_once(false)
+                && let Some(less) = self.gradients_moving.smaller(n, moving::BORDER, address, pixels, self.frames, most)
+            {
+                let side = |p: u32| ((f64::from(p) * less) as u32).max(1);
+                (pw, ph, moves) = (side(pw), side(ph), true);
+                self.rasters_pending = true;
             }
             key = format!("{address}|{pw}x{ph}|{}x{}", area.w, area.h);
         } else {
@@ -7693,7 +7712,13 @@ impl View {
         let texel = if gradient { 0.0 } else if key != address { 1.0 / density } else { 1.0 };
         let shown = (nw * density, nh * density);
         let tracked = format!("{address}|border");
+        if moves {
+            host.gradients_at_once(true);
+        }
         let mut texture = host.image(&key, None, shown);
+        if moves {
+            host.gradients_at_once(false);
+        }
         if texture.is_none() && host.image_pending(&key) {
             // Not made yet: the size it was last drawn at, stretched (`paint_image_list`), and another frame wanted.
             self.rasters_pending = true;
@@ -7702,9 +7727,13 @@ impl View {
                 self.gradients_waited.ask(n, Some(&key), self.frames);
             }
             let other = self.shown_rasters.get(n, &tracked).filter(|o| **o != key).cloned();
+            let other = other.or_else(|| self.gradients_moving.last(n, moving::BORDER).filter(|_| gradient).map(str::to_owned));
             texture = other.and_then(|other| host.image(&other, None, shown));
         } else if texture.is_some() && key != address {
             self.show_raster(host, n, &tracked, &key);
+            if gradient && let Some((tracked, _)) = self.gradients_moving.shows(n, moving::BORDER, &tracked, &key) {
+                self.let_go_of_shown(host, n, &tracked);
+            }
         }
         let Some(texture) = texture.filter(|t| t.texture != 0) else { return };
         let matrix = list.has_matrix();
@@ -8300,6 +8329,8 @@ impl View {
             let mut key = image.address.clone();
             // A large slanted or round gradient drawn small, to be stretched while its pixels are being made.
             let mut meanwhile = None;
+            // One that changes at each frame (`moving`).
+            let mut moves = false;
             let mut sized = false;
             let mut start_x = if repeat_x { x - ((x - clip.x) / w).ceil() * w } else { x };
             let mut start_y = if repeat_y { y - ((y - clip.y) / h).ceil() * h } else { y };
@@ -8412,10 +8443,8 @@ impl View {
                         None => {}
                     }
                 }
-                if strip.is_none()
-                    && copies.is_none()
-                    && let Some((small_w, small_h)) = gradient.coarse_size(css.0.into(), css.1.into(), pw, ph)
-                {
+                let coarse = if strip.is_none() && copies.is_none() { gradient.coarse_size(css.0.into(), css.1.into(), pw, ph) } else { None };
+                if let Some((small_w, small_h)) = coarse {
                     if u64::from(pw) * u64::from(ph) > MOST_GRADIENT_PIXELS {
                         // Small for good: one of 5120 by 5120 pixels (a rounded wave across a page) took 104 MB and a
                         // worker's time, nothing in its place meanwhile.
@@ -8448,6 +8477,23 @@ impl View {
                     }
                 }
                 pw = pw.min(LONGEST_RASTER);
+                if strip.is_none() && copies.is_none() && u64::from(pw) * u64::from(ph) >= crate::images::WORKER_PIXELS
+                    && let Some(most) = host.gradients_at_once(false)
+                {
+                    // (Small, it is the same to a level, when it has no edge.)
+                    let (fine_w, fine_h) = coarse.unwrap_or((pw, ph));
+                    let pixels = u64::from(fine_w) * u64::from(fine_h);
+                    if let Some(less) = self.gradients_moving.smaller(n, moving::place(layer, mask), &image.address, pixels, self.frames, most) {
+                        let side = |p: u32| ((f64::from(p) * less) as u32).max(1);
+                        (pw, ph) = (side(fine_w), side(fine_h));
+                        // (Its dither, a level at most, is not seen of what moves.)
+                        phase.clear();
+                        (band, dither, meanwhile) = (0, None, None);
+                        (by_bands, moves, stays) = (false, true, false);
+                        // (Its own pixels, once it stands still.)
+                        self.rasters_pending = true;
+                    }
+                }
                 key = format!("{}|{pw}x{ph}|{}x{}{phase}", image.address, css.0, css.1);
                 if by_bands {
                     stays = false;
@@ -8557,11 +8603,17 @@ impl View {
             if mask {
                 key.push_str("|mask");
             }
+            if moves {
+                host.gradients_at_once(true);
+            }
             let mut texture = match late {
                 Some(shown) => Some(shown),
                 None if inner > 0.5 => host.image(&key, Some((area.w, area.h, inner)), shown),
                 None => host.image(&key, None, shown),
             };
+            if moves {
+                host.gradients_at_once(false);
+            }
             let stamp = host.image_stays().filter(|_| texture.is_some());
             stays &= stamp.is_some();
             if gradient.is_some() && texture.is_none() && host.image_pending(&key) {
@@ -8572,6 +8624,8 @@ impl View {
                 self.rasters_pending = true;
                 self.gradients_waited.ask(n, Some(&key), self.frames);
                 let other = self.twin_rasters.get(n, &tracked).or_else(|| self.shown_rasters.get(n, &tracked)).filter(|o| **o != key).cloned();
+                // (Else the gradient it was before: late by a frame or two, not gone.)
+                let other = other.or_else(|| self.gradients_moving.last(n, moving::place(layer, mask)).map(str::to_owned));
                 texture = other.and_then(|other| host.image(&other, None, shown));
                 // (Nothing of it drawn yet: a small one, made at once, stretched.)
                 if texture.is_none()
@@ -8599,6 +8653,11 @@ impl View {
                     self.gradients_waited.ask(n, None, self.frames);
                 }
                 self.show_raster(host, n, &tracked, &key);
+                if gradient.is_some()
+                    && let Some((tracked, _)) = self.gradients_moving.shows(n, moving::place(layer, mask), &tracked, &key)
+                {
+                    self.let_go_of_shown(host, n, &tracked);
+                }
             }
             let Some(texture) = texture.filter(|t| t.texture != 0) else {
                 if host.image_refused(&key) {
@@ -8740,10 +8799,15 @@ impl View {
             }
         }
         // (After the bands are asked for: a picture of another size drawn already would have them wait.)
+        // (What it was drawn as while it moved, finer.)
+        let finer = self.shown_rasters.get(n, address).filter(|r| raster_pixels(address, r) > 16_000).cloned();
+        if late.is_empty() && finer.is_some() {
+            self.let_go_of_shown(host, n, address);
+        }
         if !late.is_empty() {
             let less = (f64::from(pw) * f64::from(ph) / 16_000.0).sqrt();
             let small = |pixels: u32| ((f64::from(pixels) / less) as u32).clamp(1, LONGEST_RASTER);
-            let small = format!("{address}|{}x{}|{}x{}", small(pw), small(ph), css.0, css.1);
+            let small = finer.unwrap_or_else(|| format!("{address}|{}x{}|{}x{}", small(pw), small(ph), css.0, css.1));
             if let Some(t) = host.image(&small, None, (at.w * density, at.h * density)).filter(|t| t.texture != 0) {
                 for (place, first, rows) in late {
                     let part = Rect::new(0.0, first as f32 / ph as f32, 1.0, rows as f32 / ph as f32);
@@ -8921,6 +8985,14 @@ impl View {
                     self.drop_raster(host, &raster);
                 }
             }
+        }
+    }
+
+    /// What `n` showed `address` at, which it shows no more, let go.
+    fn let_go_of_shown(&mut self, host: &mut dyn Host, n: usize, address: &str) {
+        let (raster, twin) = (self.shown_rasters.remove(n, address), self.twin_rasters.remove(n, address));
+        for raster in raster.into_iter().chain(twin) {
+            self.drop_raster(host, &raster);
         }
     }
 

@@ -291,6 +291,10 @@ impl Host for Drawer {
         self.images.pending(key)
     }
 
+    fn gradients_at_once(&mut self, on: bool) -> Option<u64> {
+        self.images.gradients_at_once(on)
+    }
+
     fn image_refused(&mut self, key: &str) -> bool {
         self.images.take_refused(key)
     }

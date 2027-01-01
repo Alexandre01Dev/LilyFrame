@@ -4146,6 +4146,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     host::lend_graphics(e);
     // A page compiled in the process: its raster images read from its site's folder (a bundle carries its own).
     host.images.set_site(opened.site.clone());
+    // (A picture taken of the page has no frame to keep up with.)
+    host.images.waited_for = giving || capture.is_some() || args.watch_capture.is_some() || args.steps.iter().any(|s| matches!(s, Step::Shot(_)));
     let mut view = opened.view;
     view.frame_site = frame_site(args.site.as_deref(), &page_file, bundle, &opened.meta);
     // (An SVG the bundle names by its address: read from that folder only.)

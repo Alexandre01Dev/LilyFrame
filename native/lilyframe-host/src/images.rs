@@ -711,6 +711,13 @@ pub struct ImageStore {
     pub frames_given: bool,
     /// The pictures asked for ahead by the page's scripts and not come yet (`want`).
     wanted: VecDeque<String>,
+    /// The large gradients asked for are made at once, by all the cores (`gradients_at_once`); how long a pixel of them takes so, in
+    /// nanoseconds, as the last ones did.
+    at_once: bool,
+    pixel_takes: f64,
+    /// Each picture of the page is waited for by who takes it (a capture, a film drawn picture by picture): its gradients are all made
+    /// before it is drawn, with all their pixels, however long that is.
+    pub waited_for: bool,
     /// Where each address asked so far may be read from (`raster_address`'s answer, None: nowhere), found once: the
     /// file system is asked for an address never seen only, not at every draw (É1 of the check of 61935a0: two
     /// canonicalize a draw, 0.3 ms: a file named 10,000 times took 5.3 s a frame for ever). `address_checks` counts
@@ -929,7 +936,10 @@ static DECODING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize
 
 /// A gradient raster this large is made on a worker: a page of large gradients scrolls without waiting for them (the C#
 /// host's LilyImagePainter.WorkerPixels).
-const WORKER_PIXELS: u64 = 65536;
+pub const WORKER_PIXELS: u64 = 65536;
+
+/// How long the large gradients that change at each frame may take of it, all together (`ImageStore::gradients_at_once`).
+const AT_ONCE: std::time::Duration = std::time::Duration::from_millis(3);
 
 /// The most bands of large gradients made at once, each on a worker of its own.
 const BANDS_AT_ONCE: usize = 4;
@@ -959,6 +969,26 @@ struct NoRoom {
     /// The first frame it found none, and whether its page was told.
     since: u64,
     told: bool,
+}
+
+/// The `rows` rows of a picture of `pixels` pixels, made by the cores together, each its part of them.
+fn by_cores(rows: usize, pixels: usize, make: &(dyn Fn(std::ops::Range<usize>) -> Option<Vec<u8>> + Sync)) -> Option<Vec<u8>> {
+    // (Under that, a thread takes longer to start than it saves.)
+    const LEAST: usize = 1 << 15;
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8).min(pixels / LEAST).max(1);
+    let each = rows.div_ceil(cores).max(1);
+    if each >= rows {
+        return make(0..rows);
+    }
+    std::thread::scope(|scope| {
+        let others: Vec<_> = (each..rows).step_by(each).map(|at| scope.spawn(move || make(at..(at + each).min(rows)))).collect();
+        let mut all = make(0..each)?;
+        all.reserve(pixels * 4 - all.len());
+        for other in others {
+            all.extend_from_slice(&other.join().ok()??);
+        }
+        Some(all)
+    })
 }
 
 /// How many frames before this one a texture made ready ahead counts as drawn: before those of the last frame, which are
@@ -1070,6 +1100,9 @@ impl ImageStore {
             ahead: false,
             frames_given: false,
             wanted: VecDeque::new(),
+            at_once: false,
+            pixel_takes: 3.0,
+            waited_for: false,
             raster_decoded_pixels: 0,
             addresses: RefCell::new(SharedMap::default()),
             address_checks: std::cell::Cell::new(0),
@@ -2496,34 +2529,28 @@ impl ImageStore {
             None => None,
         };
         let all = ph as usize;
-        let ph = shown.len() as u32;
+        let (ph, first) = (shown.len() as u32, shown.start);
         let make = move |gradient: &lilyframe_compiler::gradient::Gradient| match &indices {
             Some((columns, rows)) => gradient.render_dithered_rows(w as f64, h as f64, pw as usize, all, columns, rows, shown.clone()),
             None => gradient.render_rows(w as f64, h as f64, pw as usize, all, shown.clone()),
         };
         let started = std::time::Instant::now();
         let large = pw as u64 * ph as u64 >= WORKER_PIXELS;
-        let rgba = if large && self.frames_given {
-            // (A frame given to who asked for it waits for it, and has no later one to show it in: made now, its rows shared among
-            // the cores. One that a script changes at each frame was never the one drawn.)
-            let (rows, cores) = (from.min(all as u32) as usize, std::thread::available_parallelism().map_or(4, |n| n.get()).min(8));
-            let band = (ph as usize).div_ceil(cores);
-            let gradient = &gradient;
-            std::thread::scope(|scope| {
-                let bands: Vec<_> = (0..ph as usize)
-                    .step_by(band)
-                    .map(|at| {
-                        let part = rows + at..rows + (at + band).min(ph as usize);
-                        scope.spawn(move || match dither {
-                            Some(d) => dither_of(d, pw as usize, part.clone())
-                                .map(|(columns, rows)| gradient.render_dithered_rows(w as f64, h as f64, pw as usize, all, &columns, &rows, part)),
-                            None => Some(gradient.render_rows(w as f64, h as f64, pw as usize, all, part)),
-                        })
-                    })
-                    .collect();
-                bands.into_iter().map(|b| b.join().ok().flatten()).collect::<Option<Vec<_>>>()
-            })?
-            .concat()
+        let rgba = if self.at_once || self.waited_for {
+            let rgba = by_cores(ph as usize, pw as usize * ph as usize, &|part: std::ops::Range<usize>| {
+                let part = first + part.start..first + part.end;
+                match dither {
+                    Some(d) => dither_of(d, pw as usize, part.clone())
+                        .map(|(columns, rows)| gradient.render_dithered_rows(w as f64, h as f64, pw as usize, all, &columns, &rows, part)),
+                    None => Some(gradient.render_rows(w as f64, h as f64, pw as usize, all, part)),
+                }
+            })?;
+            if large {
+                // (A frame that the machine had no time for says little of the next: a quarter of the way to it.)
+                let took = started.elapsed().as_nanos() as f64 / (pw as f64 * ph as f64);
+                self.pixel_takes += (took.clamp(0.1, 50.0) - self.pixel_takes) / 4.0;
+            }
+            rgba
         } else if !large {
             // (Made here, at once; but not at every size of a window resized live: 382 rasters of a 73 px bar in 506
             // sizes of scalpel's window, once the large ones waited.)
@@ -2580,6 +2607,13 @@ impl ImageStore {
         }
         self.uploaded.insert(cache_key, t);
         Some(t)
+    }
+
+    /// How many pixels of large gradients a frame has time to make at once; with `on`, `image` makes those it is asked for so until it
+    /// is said to be over, and no worker does. None: it makes them all so, as large as they are (`waited_for`).
+    pub fn gradients_at_once(&mut self, on: bool) -> Option<u64> {
+        self.at_once = on;
+        (!self.waited_for).then(|| (AT_ONCE.as_nanos() as f64 / self.pixel_takes) as u64)
     }
 
     /// Whether a gradient's raster at this size may be made: at once when no other size of the gradient is there to

@@ -209,6 +209,10 @@ impl Host for CpuHost {
         self.images.take_refused(key)
     }
 
+    fn gradients_at_once(&mut self, on: bool) -> Option<u64> {
+        self.images.gradients_at_once(on)
+    }
+
     fn pictures_ahead(&mut self, on: bool) -> bool {
         self.images.ahead = on;
         true
