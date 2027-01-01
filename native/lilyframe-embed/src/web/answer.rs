@@ -35,7 +35,7 @@ mod tests;
 mod text;
 
 use csp::Policies;
-use fetch::{Answer, Asker, Credentials, Destination, Mode, Policy, Request};
+use fetch::{Answer, Asker, Credentials, Destination, Mode, Policy, Redirect, Request};
 use text::Shown;
 
 use crate::page::MEND_JS;
@@ -1166,6 +1166,7 @@ impl Request {
             destination: Destination::Document,
             asker: None,
             away: false,
+            redirect: Redirect::Follow,
         }
     }
 }
@@ -1205,6 +1206,11 @@ fn script_request(
         Some("same-origin") => Mode::SameOrigin,
         _ => Mode::Cors,
     };
+    let redirect = match text("redirect") {
+        Some("error") => Redirect::Error,
+        Some("manual") => Redirect::Told,
+        _ => Redirect::Follow,
+    };
     let credentials = match text("credentials") {
         Some("include") => Credentials::Include,
         Some("omit") => Credentials::Omit,
@@ -1237,6 +1243,7 @@ fn script_request(
         destination,
         asker: Some(asker),
         away: false,
+        redirect,
     })
 }
 
@@ -1443,6 +1450,16 @@ impl Due {
         destination: Destination,
         raw: bool,
     ) {
+        // (A redirect the page asked to see: no more than that there is one.)
+        if answer.sent_on {
+            const TOLD: &str = r#"{"status":0,"statusText":"","headers":{},"type":"opaqueredirect"}"#;
+            if !raw {
+                self.answer(TOLD);
+            } else if self.close() {
+                self.to.reply_bytes(self.id, TOLD, &[]);
+            }
+            return;
+        }
         let opaque = mode == Mode::NoCors && answer.crossed;
         let shown = destination != Destination::Empty;
         if opaque && shown && !fetch::may_be_held(answer, destination) {

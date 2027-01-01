@@ -1648,7 +1648,10 @@
       if (init.credentials !== undefined) credentials = init.credentials;
       if (init.mode !== undefined) mode = init.mode;
       if (init.cache !== undefined) cache = init.cache;
-      if (init.redirect !== undefined) redirect = init.redirect;
+      if (init.redirect !== undefined) {
+        redirect = String(init.redirect);
+        if (!/^(?:follow|error|manual)$/.test(redirect)) throw new TypeError(`Failed to construct 'Request': Failed to read the 'redirect' property from 'RequestInit': The provided value '${redirect}' is not a valid enum value of type RequestRedirect.`);
+      }
       if (init.integrity !== undefined) integrity = String(init.integrity);
       if (init.keepalive !== undefined) keepalive = !!init.keepalive;
       if (init.referrer !== undefined) referrer = referrerGiven(String(init.referrer));
@@ -1936,7 +1939,7 @@
         }
         queueTask(() => fetchFromHost(bytes));
       }, (e) => { if (!done) { done = true; reject(e); } });
-      const extra = { credentials: s.credentials, mode: s.mode, ...(s.cache === 'default' ? {} : { cache: s.cache }), ...(s.keepalive ? { keepalive: true } : {}), ...referrerSaid(s) };
+      const extra = { credentials: s.credentials, mode: s.mode, ...(s.cache === 'default' ? {} : { cache: s.cache }), ...(s.redirect === 'follow' ? {} : { redirect: s.redirect }), ...(s.keepalive ? { keepalive: true } : {}), ...referrerSaid(s) };
       const fetchFromHost = (bytes) => {
         if (done) return;
         done = true;
@@ -1947,9 +1950,10 @@
         const response = new Response(null, { status: r.status < 200 || r.status > 599 ? 200 : r.status, statusText: r.statusText, headers: r.headers });
         const rs = responseState.get(response);
         rs.status = r.status;
-        rs.type = r.type === 'cors' || r.type === 'opaque' ? r.type : 'basic';
+        rs.type = r.type === 'cors' || r.type === 'opaque' || r.type === 'opaqueredirect' ? r.type : 'basic';
         rs.url = rs.type === 'opaque' ? '' : r.url || s.url;
         if (r.redirected) rs.redirected = true;
+        if (rs.type === 'opaqueredirect') { resolve(response); return; }
         Object.assign(bodies.get(response), { bytes: r.bytes, own: r.own });
         resolve(response);
       };

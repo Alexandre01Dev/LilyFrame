@@ -3360,7 +3360,7 @@ function fetchReferrer(referrer, context) {
   return !context.opaque && origin && origin === lazy.protocol.originOf(context.initiator) ? { referrer } : {};
 }
 
-async function fetchForPage({ url, method, headers, body, body64, credentials, mode, destination, cache, referrer, socket, unread }, context, raw, signal) {
+async function fetchForPage({ url, method, headers, body, body64, credentials, mode, destination, cache, redirect, referrer, socket, unread }, context, raw, signal) {
   // (A WebSocket its page is about to open: whether it goes, and with which headers.)
   if (socket === true) {
     const more = await lazy.protocol.socketAsked(String(url), context);
@@ -3380,7 +3380,7 @@ async function fetchForPage({ url, method, headers, body, body64, credentials, m
   // (video, audio: a media element's, asked piece by piece for its player, answered as an img's is.)
   const image = ['image', 'video', 'audio'].includes(destination) ? { destination } : {};
   if (raw) raw.link.widenSoon();
-  const r = await lazy.protocol.respond(String(url), { method, headers: headers || {}, body: sent, context, credentials, mode, cache: FETCH_CACHE.has(cache) ? cache : null, ...image, ...fetchReferrer(referrer, context), ...(raw ? { stream: 'page', signal: raw.signal } : signal ? { signal } : {}) });
+  const r = await lazy.protocol.respond(String(url), { method, headers: headers || {}, body: sent, context, credentials, mode, cache: FETCH_CACHE.has(cache) ? cache : null, ...(redirect === 'error' ? { redirect } : redirect === 'manual' ? { redirect: 'told' } : {}), ...image, ...fetchReferrer(referrer, context), ...(raw ? { stream: 'page', signal: raw.signal } : signal ? { signal } : {}) });
   const notFound = JSON.stringify({ status: 404, statusText: 'Not Found', headers: {} });
   // (An img's request cancelled or failed: an answer that says so, which the bridge tells from a host that does not
   // fetch the web, and fires the img's error event for, as Blink's does on CORS's refusal; a fetch's, none: a TypeError.)
@@ -3405,8 +3405,10 @@ async function fetchForPage({ url, method, headers, body, body64, credentials, m
     }
     return said({ status: 200, statusText: 'OK', headers: { 'content-type': contentType(r.file) } }, bytes);
   }
+  // (A redirect the page asked to see: no more than that there is one. After one, its answer is not told from the first's.)
+  if (r.sentOn) return said({ status: 0, statusText: '', headers: {}, type: 'opaqueredirect' }, Buffer.alloc(0));
   const where = r.url && r.url !== String(url) ? { url: r.url } : {};
-  const type = r.opaque ? 'opaque' : context && context.initiator && (context.opaque || !/^file:/i.test(context.initiator)) && /^https?:/i.test(String(url)) && lazy.protocol.originOf(String(url)) !== lazy.protocol.originOf(context.initiator) ? 'cors' : 'basic';
+  const type = r.opaque ? 'opaque' : context && context.initiator && (context.opaque || !/^file:/i.test(context.initiator)) && /^https?:/i.test(String(url)) && [String(url), ...(r.url ? [r.url] : [])].some((at) => lazy.protocol.originOf(at) !== lazy.protocol.originOf(context.initiator)) ? 'cors' : 'basic';
   const answer = { status: r.status, statusText: r.statusText, headers: r.headers, ...where, ...(r.redirected ? { redirected: true } : {}), type, ...(r.behind ? { behind: r.behind } : {}), ...(r.noStore && destination === 'image' ? { noStore: true } : {}) };
   if (!r.stream) return said(answer, r.bytes || Buffer.alloc(0));
   try {

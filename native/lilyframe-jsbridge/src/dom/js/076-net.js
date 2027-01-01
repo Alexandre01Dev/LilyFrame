@@ -163,7 +163,7 @@
             if (settled) return;
             settled = true;
             if (ev.opaque) {
-              resolve(responseComing({ headers: [], status: 0, statusText: '', url: '', type: 'opaqueredirect', redirected: false }));
+              resolve(responseComing({ headers: [], status: 0, statusText: '', url: s.url, type: 'opaqueredirect', redirected: false }));
               return;
             }
             body = bodyComing(() => { finished = true; netAbort(id); });

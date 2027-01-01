@@ -1396,6 +1396,12 @@ async function respondOnce(url, init = {}, redirects = 0) {
   const done = { ...details, statusCode, fromCache: !!answer.fromCache, ip: '', responseHeaders: headerValues(answer.headers || {}, true) };
   // (A server's redirect, followed as fetch follows it: 303, and 301 or 302 of a POST, become GET without a body.)
   const location = !answer.file && isWeb && [301, 302, 303, 307, 308].includes(answer.status) ? String(headerOf(answer.headers, 'location') || '') : '';
+  // (A page's fetch that wants none fails at the first, and one that is to see it is told that there is one, never where it leads.)
+  if (location && init.redirect === 'error') return failNetwork(network.failure('FAILED'));
+  if (location && init.redirect === 'told') {
+    if (answer.stream) readOver(answer);
+    return { status: 0, statusText: '', headers: {}, bytes: Buffer.alloc(0), url, sentOn: true };
+  }
   if (location && init.redirect !== 'manual') {
     let to;
     try {
