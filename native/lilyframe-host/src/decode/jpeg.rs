@@ -97,7 +97,8 @@ fn is_srgb(segment: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::decode::{decode_frames_here, orientation, platform, Format};
+    // (By its place: the script bridge compiles this file in a module of its own.)
+    use super::super::{decode_frames_here, orientation, platform, Format};
 
     /// The photographs of the repository's pages, by their paths.
     fn photographs() -> Vec<(String, Vec<u8>)> {
