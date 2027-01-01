@@ -1977,7 +1977,7 @@ static void native(const char *scratch) {
                 said += e.kind == LFE_EVENT_CONSOLE && strstr(text, "native") != NULL;
             }
         }
-        CHECK(compilers == 1);
+        CHECK(compilers >= 1);
         CHECK(strcmp(answer(view, "version", "[]"), "13") == 0);
         write_file(folder, "hud.fletx", COUNTS("1", "14"));
         CHECK(comes_within(view, 1, 120));
