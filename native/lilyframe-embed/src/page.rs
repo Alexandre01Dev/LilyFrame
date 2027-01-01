@@ -493,6 +493,12 @@ impl Page {
         self.view.frame(&mut self.host, &mut self.list, bounds, scale).map_err(|e| e.0)
     }
 
+    /// The frame is drawn: what it does not need any more goes.
+    fn end_frame(&mut self) {
+        let view = &mut self.view;
+        self.host.end_frame(|host| drop(view.release_undrawn_shadows(host)));
+    }
+
     /// Whether the page moves on its own, or waits for something that comes without a word (a picture being decoded).
     fn moves(&self) -> bool {
         self.view.animating() || self.view.media_loading() || self.host.images.moving() || self.live.io_pending()
@@ -1801,13 +1807,13 @@ impl Runner {
             return;
         }
         if !self.visible {
-            page.host.end_frame();
+            page.end_frame();
             return;
         }
         let clear = if self.options.transparent { 0 } else { 0xFFFF_FFFF };
         let lent = shared.lend();
         let changed = self.painter.draw(&page.list, &page.host.textures, size, self.scale, clear);
-        page.host.end_frame();
+        page.end_frame();
         let dirty: Vec<picture::Rect> =
             changed.iter().map(|r| picture::Rect { x: r[0], y: r[1], width: r[2], height: r[3] }).collect();
         match lent {

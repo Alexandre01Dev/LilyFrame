@@ -95,7 +95,7 @@ impl Textures {
         number
     }
 
-    // (This and `bytes` are part of what was asked of this module, whether or not the crate reads them.)
+    // (Part of what was asked of this module, whether or not the crate reads it.)
     #[allow(dead_code)]
     pub fn get(&self, number: u32) -> Option<&Texture> {
         self.held.get(&number).map(|h| &h.texture)
@@ -108,7 +108,6 @@ impl Textures {
     }
 
     /// The bytes of the pixels held.
-    #[allow(dead_code)]
     pub fn bytes(&self) -> usize {
         self.bytes
     }

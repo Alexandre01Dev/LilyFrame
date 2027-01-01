@@ -34,6 +34,7 @@ mod own;
 mod page;
 mod paint;
 mod picture;
+mod room;
 mod said;
 mod script;
 #[cfg(target_os = "macos")]

@@ -164,6 +164,9 @@ nothing for a site.
 - A server that sends the headers of an answer without end is given up after about four seconds. macOS holds all that the
   application asks of the network meanwhile (`NSURLSession`), not this view alone, and keeps those headers in the application's memory.
 - An application that holds a picture until it has the next (`lfe_view_acquire`) keeps one picture more in memory for each size in use.
+- The pictures the pages keep (images, gradients, shadows, glyphs) have an end together: an eighth of the machine's memory, between 256 MB and 1 GB,
+  a sixteenth on a phone. Past it each page gives back what it does not show; what it shows always stays. `LILYFRAME_MEMORY_BUDGET_MB`, read once in the process,
+  sets another (0: none).
 - No WebSocket, download, file field, `confirm` or `prompt` (the answer is no), camera, place, notification or full screen.
 - Back, forward, again and stop are the application's buttons (`page.go(Go.BACK)`, `lfe_view_go`); the value of `LFE_EVENT_ADDRESS`
   says which have a use. Pressed three times at once, back is three pages back. The view keeps the last 64 addresses, not the
