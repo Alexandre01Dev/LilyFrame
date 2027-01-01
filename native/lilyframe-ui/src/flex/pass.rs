@@ -617,7 +617,7 @@ struct SourceSlots {
     /// `reads_percent_height`, once known: 0 not yet, 1 no, 2 yes (it depends on the node's and its children's
     /// styles, so invalidating the node forgets it).
     percent_height: u8,
-    /// `holds_floats`, once known, as above (invalidating a node invalidates what it is in).
+    /// `holds_floats`, once known, as above (invalidating a node invalidates what it is in); four times that, `rises`.
     floats: u8,
     /// `margins_in`, once known, as above: one more than what it says.
     margins: u8,
@@ -1564,6 +1564,8 @@ impl Workspace {
             content: (0.0, 0.0),
             floats: FloatSpace::default(),
             shared: None,
+            #[cfg(test)]
+            among_floats: false,
             trims: (NONE, 0),
             under_room: (NONE, 0.0),
             annotated: source.annotated(),
@@ -1953,7 +1955,28 @@ fn swapped_bars(flags: u8) -> u8 {
     swapped
 }
 
+/// Whether a margin may be below zero.
+fn may_rise(margin: Length) -> bool {
+    !matches!(margin, Length::Auto) && !matches!(margin, Length::Points(value) | Length::Percent(value) if value >= 0.0)
+}
+
+/// Whether the blocks below the floats of their context are laid out among them too, and compared (`assert_below_floats`): in the
+/// tests that ask it, in all with `LILY_TEST_TWICE=1`.
+#[cfg(test)]
+pub(crate) fn test_twice() -> bool {
+    static ALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    TWICE.get() || *ALL.get_or_init(|| std::env::var_os("LILY_TEST_TWICE").is_some())
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TWICE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 struct Pass<'s, 'w, 'm, S: LayoutSource> {
+    /// No block is taken for one below its floats (`assert_below_floats`).
+    #[cfg(test)]
+    among_floats: bool,
     source: &'s S,
     ws: &'w mut Workspace,
     measurer: Option<&'m mut dyn ContentMeasurer>,
@@ -2626,7 +2649,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// height is then its layout's, not a sum of its children's (a float goes beside them, and can end below them).
     fn holds_floats(&mut self, node: u32, depth: usize) -> bool {
         let slot = self.source_of(node) as usize;
-        match self.ws.sources[slot].floats {
+        match self.ws.sources[slot].floats & 3 {
             1 => return false,
             2 => return true,
             _ => {}
@@ -2643,8 +2666,99 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     && self.holds_floats(index, depth + 1));
             child = source.next_sibling(index);
         }
-        self.ws.sources[slot].floats = if holds { 2 } else { 1 };
+        let known = &mut self.ws.sources[slot].floats;
+        *known = *known & !3 | if holds { 2 } else { 1 };
         holds
+    }
+
+    /// Whether something in `node`'s flow may be above where the box before it ends, or above its own top: a margin below zero
+    /// takes it there, and a line its `text-box-trim` shortens. (Of the boxes that `holds_floats` looks at, and kept with it.)
+    fn rises(&mut self, node: u32, depth: usize) -> bool {
+        let slot = self.source_of(node) as usize;
+        match self.ws.sources[slot].floats >> 2 {
+            1 => return false,
+            2 => return true,
+            _ => {}
+        }
+        let source = self.source;
+        let mut rises = self.own_style(slot as u32).text_box != 0;
+        let mut child = source.first_child(slot as u32);
+        while let (false, Some(index)) = (rises, child) {
+            if self.in_flow(index) {
+                let style = self.own_style(index);
+                rises = may_rise(style.margin.top) || may_rise(style.margin.bottom) || style.text_box != 0 || style.initial_letter.is_some();
+                let shares = style.display.is_block() && (self.inline_box(index) || !(self.inline_level(index) || self.avoids_floats(index)));
+                rises = rises || shares && (depth >= MAX_FLEX_DEPTH || self.rises(index, depth + 1));
+            }
+            child = source.next_sibling(index);
+        }
+        let known = &mut self.ws.sources[slot].floats;
+        *known = *known & 3 | if rises { 8 } else { 4 };
+        rises
+    }
+
+    /// Whether a block about to be laid out in `space` is wholly below the floats of its context, and lays none out there: each
+    /// has ended where it starts at the highest, and nothing in it goes back up. (One float at the top of a long page had every
+    /// block after it laid out again at each change of a height, its lines broken anew.)
+    #[inline(never)]
+    fn below_floats(&mut self, node: u32, space: FloatSpace, above: Option<float::Above>) -> bool {
+        #[cfg(test)]
+        if self.among_floats {
+            return false;
+        }
+        if self.annotated || !self.uniform || self.columns_depth > 0 || self.banding.is_some() || self.page.is_some() || self.trims.0 == node {
+            return false;
+        }
+        let highest = match above {
+            // (A float among the margins above it: what clears it is another matter, `HasClearancePastAdjoiningFloats`.)
+            Some(above) if above.floats < self.ws.exclusions.len() => return false,
+            Some(above) => space.y.min(above.edge + above.margins.resolve()),
+            None if may_rise(self.own_style(node).margin.top) => return false,
+            None => space.y,
+        };
+        self.ws.exclusions.from(space.base).ended(highest) && !self.holds_floats(node, 0) && !self.rises(node, 0)
+    }
+
+    /// Such a block laid out among the floats it is given is the same, box for box.
+    #[cfg(test)]
+    fn assert_below_floats(
+        &mut self,
+        (node, depth): (u32, usize),
+        [cb, forced, limit]: [(Option<f64>, Option<f64>); 3],
+        (collapse, indefinite): (bool, bool),
+        hidden: FloatSpace,
+    ) -> Result<(), PassError> {
+        if self.clamp.is_some() || self.room.0 == node || self.measuring_blocks.0 || !test_twice() {
+            return Ok(());
+        }
+        let (given, kept) = (self.shared, (self.measuring_blocks, self.fallbacks, self.rooms_above));
+        let other = given.map(|(shared, _, above)| (shared, hidden, above.map(|above| float::Above { floats: hidden.base, ..above })));
+        self.among_floats = true;
+        let mut laid = [NONE; 2];
+        for (at, shared) in [given, other].into_iter().enumerate() {
+            self.shared = shared;
+            laid[at] = self.compute(node, depth, cb.0, cb.1, forced.0, forced.1, limit.0, limit.1, collapse, indefinite)?;
+        }
+        self.among_floats = false;
+        self.assert_laid_alike(laid[0], laid[1]);
+        (self.measuring_blocks, self.fallbacks, self.rooms_above) = kept;
+        self.shared = given;
+        Ok(())
+    }
+
+    /// Two layouts of a box are the same, box for box.
+    #[cfg(test)]
+    fn assert_laid_alike(&self, one: u32, other: u32) {
+        let (a, b) = (self.ws.records[one as usize], self.ws.records[other as usize]);
+        let near = |a: f64, b: f64| a.is_nan() && b.is_nan() || (a - b).abs() < 1e-6;
+        let places = |r: &BoxRecord| [r.x, r.y, r.width, r.height, r.baseline, self.ws.last_baseline(r).unwrap_or(f64::NAN)];
+        let said = |r: &BoxRecord| (r.node, r.child_count, r.columns, r.marks, r.flags, r.padding, r.margins);
+        assert!(std::iter::zip(places(&a), places(&b)).all(|(a, b)| near(a, b)), "laid out two ways: {a:?} {b:?}");
+        assert_eq!(said(&a), said(&b), "laid out two ways");
+        for index in 0..a.child_count as usize {
+            let child = |r: &BoxRecord| self.ws.record_children[r.children as usize + index];
+            self.assert_laid_alike(child(&a), child(&b));
+        }
     }
 
     /// Whether `node` is a multi-column container or holds one in the flow that columns around it split, through its
@@ -3110,6 +3224,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         // A block laid out among floats of its parent's context, or one that places floats there, is laid out each
         // time (`float.rs`). (One of a run's lines was measured before in a context of its own, as high as its floats.)
+        if let Some((shared, space, above)) = self.shared
+            && shared == node
+            && self.ws.exclusions.len() > space.base
+            && self.below_floats(node, space, above)
+        {
+            // (Among floats that all end above it, it is the box it is without any, and is kept as such.)
+            let hidden = FloatSpace { base: self.ws.exclusions.len(), ..space };
+            #[cfg(test)]
+            self.assert_below_floats(
+                (node, depth),
+                [(cb_width, cb_height), (forced_width, forced_height), (limit_width, limit_height)],
+                (collapse, indefinite_height),
+                hidden,
+            )?;
+            self.shared = Some((shared, hidden, above.map(|above| float::Above { floats: hidden.base, ..above })));
+        }
         let around = match self.shared {
             Some((shared, space, _)) if shared == node => {
                 self.ws.exclusions.len() > space.base || self.wrapping.0 > 0 && self.holds_floats(node, 0)

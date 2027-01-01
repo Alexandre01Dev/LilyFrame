@@ -154,6 +154,8 @@ pub(super) struct Cell {
     align: CellAlign,
     /// An anonymous cell's first child among its parent's (0 when it holds them all).
     run: u32,
+    /// Its layout at its columns' width, its rows measured with it.
+    measured: u32,
 }
 
 /// A column of the grid.
@@ -1269,6 +1271,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 baseline: 0.0,
                 align: CellAlign::Baseline,
                 run: start,
+                measured: NONE,
             },
         )?;
         self.ws.table_rows[row].cell_count += 1;
@@ -1427,6 +1430,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 baseline: 0.0,
                 align,
                 run: 0,
+                measured: NONE,
             },
         )?;
         self.ws.table_rows[row].cell_count += 1;
@@ -2155,6 +2159,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             entry.height = laid.height.max(own);
             entry.content = laid.height;
             entry.baseline = baseline;
+            entry.measured = record;
             // A row's baseline is the lowest of its baseline-aligned cells that hold something (an empty cell has
             // none), a cell that spans rows included; below it, the row is as deep as the content of the cells that
             // end in it, a cell's own height being a floor of the row's height only (as Blink:
@@ -3179,6 +3184,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let own = cell_entry.index != ANONYMOUS
             && matches!(self.style(self.source_of(cell_entry.node)).height, Length::Points(_));
         let grown = units(height) > units(cell_entry.content) && rows[0].sizing.table_height;
+        let collapsed = rows[0].sizing.collapsed;
         // Its percentages in the inline axis (its padding's) are of its row's width, the table's content width less
         // its first and last spacing, where its rows were sized with them of the whole (as Blink: the row's inline
         // size in table_row_layout_algorithm.cc, the grid's in `ComputeMinimumRowBlockSize`, @158.0.8127.100; Edge
@@ -3206,22 +3212,28 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let style = self.style(cell_entry.node);
             let below = style.padding.resolve(Some(base)).bottom + style.border.bottom;
             cell_entry.content = laid.height;
+            cell_entry.measured = NONE;
             cell_entry.baseline = laid.first_baseline().unwrap_or(laid.height - below);
         }
-        let outer = if own || grown { self.restricted } else { self.restricts(cell_entry)? };
-        let record = self.compute(
-            cell_entry.node,
-            depth + 1,
-            Some(base),
-            None,
-            Some(width),
-            Some(height),
-            None,
-            None,
-            false,
-            !(own || grown),
-        )?;
-        self.restricted = outer;
+        let record = if !(own || grown || collapsed) && self.lies_the_same(cell_entry) {
+            self.stretched_cell(cell_entry, depth, (base, width, height))?
+        } else {
+            let outer = if own || grown { self.restricted } else { self.restricts(cell_entry)? };
+            let record = self.compute(
+                cell_entry.node,
+                depth + 1,
+                Some(base),
+                None,
+                Some(width),
+                Some(height),
+                None,
+                None,
+                false,
+                !(own || grown),
+            )?;
+            self.restricted = outer;
+            record
+        };
         // A cell is as wide as its columns, narrower than its padding and borders if they are (fixed layout; Edge 158:
         // a 100 wide column's empty cell with 60 px side padding is 100 wide, WPT CSS2 `fixed-table-layout-003a01`).
         if self.ws.records[record as usize].width > width + 1e-9 {
@@ -3258,6 +3270,36 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let record = self.shifted(record, offset.max(0.0))?;
         let x = self.ws.table_columns[grid.columns + cell_entry.column as usize].x;
         Ok((record, x))
+    }
+
+    /// Whether what a cell holds is where it was when its rows were measured, whatever they made its height: nothing of it is a
+    /// share of that height, or held by it.
+    fn lies_the_same(&mut self, cell: Cell) -> bool {
+        if cell.measured == NONE || self.columns_depth > 0 || self.clamp.is_some() || !(self.uniform || self.frame_of(cell.node) == self.frame) {
+            return false;
+        }
+        let style = self.style(cell.node);
+        style.overflow == Overflow::Visible
+            && matches!(style.overflow_y, None | Some(Overflow::Visible))
+            && style.aspect_ratio.is_none()
+            && !self.contains_absolutes(cell.node, &style)
+            && !self.holds_columns(cell.node, 0)
+            && !self.reads_percent_height(cell.node)
+    }
+
+    /// Such a cell, as high as its rows: its layout of when they were measured, its height theirs. (Each was laid out again whole:
+    /// half of what a table costs whose columns change.)
+    fn stretched_cell(&mut self, cell: Cell, depth: usize, (base, width, height): (f64, f64, f64)) -> Result<u32, PassError> {
+        let laid = self.ws.records[cell.measured as usize];
+        let record = self.push_record(BoxRecord { height, ..laid })?;
+        #[cfg(test)]
+        {
+            let again = self.compute(cell.node, depth + 1, Some(base), None, Some(width), Some(height), None, None, false, true)?;
+            self.assert_laid_alike(record, again);
+        }
+        #[cfg(not(test))]
+        let _ = (depth, base, width);
+        Ok(record)
     }
 
     /// Where a row group without rows (`node`, its rows to start at `before`) is: where the next rows would start,

@@ -1957,6 +1957,13 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             }
             None
         }
+        // A blob: address the page revoked, that no img of it has: its picture goes once nothing shows it.
+        "image.revoke" => {
+            if page {
+                crate::images::revoke_web_image(arg);
+            }
+            None
+        }
         // Whether the page's lazy images wait to be near the window ("1"): told by `__lily_images_near` once they are.
         "images.wait" => (page && view.page.live().is_some_and(|l| l.lazy_images_wait())).then(|| "1".into()),
         // Whether the page is shown before a font of its rules ("1"), which is to come (`site::late_fonts`): its

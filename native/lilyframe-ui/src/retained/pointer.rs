@@ -27,6 +27,7 @@
 //! A batch of inputs is staged and committed like a mutation batch: on error, or when the caller's
 //! event or path buffer is too small, no pointer state changes.
 
+use super::paint::runs::Passing;
 use super::paint::{Extents, Layer, PaintRect, Phase, clamped, inner};
 use super::parts::Part;
 use super::space::{Around, Point, Space};
@@ -359,6 +360,18 @@ impl UiDocument {
             hit.visit(root, start)
                 .and_then(|spot| hit.context(root, 0, spot))
         });
+        #[cfg(test)]
+        if super::paint::runs::RUNS.replace(false) {
+            let (visits, told) = (HIT_LAYER_VISITS.get(), super::paint::LINES_TOLD.get());
+            hit.beside.set(0);
+            let again = self.root.and_then(|root| {
+                let start = Spot::at((x, y), false);
+                hit.visit(root, start).and_then(|spot| hit.context(root, 0, spot))
+            });
+            assert_eq!(target, again, "at {x}, {y}: found by runs of children, and child by child");
+            (HIT_LAYER_VISITS.set(visits), super::paint::LINES_TOLD.set(told));
+            super::paint::runs::RUNS.set(true);
+        }
         let Some(target) = target else {
             return 0;
         };
@@ -1191,6 +1204,15 @@ impl Hit<'_> {
         }
     }
 
+    /// The first child of the run a walk is at, when none of it can be hit from `spot`: `visit` stops at each.
+    #[inline(never)]
+    fn past(&self, runs: &mut Passing, spot: Spot) -> Option<u32> {
+        let run = runs.take(&self.extents)?;
+        // (Twice what `bounds_hold` adds: they settle a little apart from what is around them.)
+        let past = if self.settling { 4.0 } else { 0.0 };
+        (self.space.is_none() && !self.columns && spot.part == WHOLE && run.misses(spot.at, past, spot.clipped)).then_some(run.first)
+    }
+
     /// Its layers from the top, then its own box.
     fn content(&self, slot: u32, depth: usize, spot: Spot) -> Option<u32> {
         if let Some(within) = self.within(slot, spot) {
@@ -1242,7 +1264,14 @@ impl Hit<'_> {
     fn flow(&self, slot: u32, depth: usize, spot: Spot, phase: Phase) -> Option<u32> {
         let mut steps = self.document.live_count;
         let mut child = self.last_child(slot, depth);
+        let mut runs = Passing::among(&self.extents, slot, true);
         while let Some(current) = child {
+            if runs.meets(current)
+                && let Some(first) = self.past(&mut runs, spot)
+            {
+                child = self.previous(first, &mut steps);
+                continue;
+            }
             if self.document.layer(current) == Layer::Flow
                 && let Some(at) = self.visit(current, spot)
                 && let Some(found) = self.flow_box(current, depth, at, phase)
@@ -1290,7 +1319,14 @@ impl Hit<'_> {
     fn positioned(&self, slot: u32, depth: usize, spot: Spot) -> Option<u32> {
         let mut steps = self.document.live_count;
         let mut child = self.last_child(slot, depth);
+        let mut runs = Passing::among(&self.extents, slot, true);
         while let Some(current) = child {
+            if runs.meets(current)
+                && let Some(first) = self.past(&mut runs, spot)
+            {
+                child = self.previous(first, &mut steps);
+                continue;
+            }
             if let Some(at) = self.visit(current, spot) {
                 let found = match self.document.layer(current) {
                     Layer::Context(0) => self.context(current, depth + 1, at),
@@ -1374,7 +1410,14 @@ impl Hit<'_> {
     fn gather(&self, slot: u32, depth: usize, sign: Sign, spot: Spot, base: usize) -> bool {
         let mut steps = self.document.live_count;
         let mut child = self.last_child(slot, depth);
+        let mut runs = Passing::among(&self.extents, slot, true);
         while let Some(current) = child {
+            if runs.meets(current)
+                && let Some(first) = self.past(&mut runs, spot)
+            {
+                child = self.previous(first, &mut steps);
+                continue;
+            }
             #[cfg(test)]
             HIT_LAYER_VISITS.with(|visits| visits.set(visits.get() + 1));
             if let Some(at) = self.visit(current, spot) {

@@ -1564,6 +1564,15 @@
     // An image drawn at its size by a whole-pixel translation: here, as before.
     const [ma, mb, mc, md, me, mf] = s.state.m;
     const plain = ma === 1 && mb === 0 && mc === 0 && md === 1 && sw === dw && sh === dh && Number.isInteger(me + dx - sx) && Number.isInteger(mf + dy - sy);
+    // All of the canvas replaced by an image at its size: its rows as they are. (Composed a pixel at a time, as what follows does, a
+    // canvas of a large window took 100 ms.)
+    const X = me + dx, Y = mf + dy;
+    if (s.state.globalCompositeOperation === 'copy' && plain && galpha === 1 && !s.state.clip && !svg && spx !== px && Number.isInteger(X) && Number.isInteger(Y)
+      && X <= 0 && Y <= 0 && X + dw >= s.w && Y + dh >= s.h && sx >= X && sy >= Y && sx - X + s.w <= src.w && sy - Y + s.h <= src.h) {
+      copyRows(spx, ((sy - Y) * src.w + (sx - X)) * 4, src.w * 4, px, 0, s.w * 4, s.w * 4, s.h);
+      changed(ctx);
+      return;
+    }
     if (nativeCanvas() && (svg || s.state.clip || s.state.globalCompositeOperation !== 'source-over' || (smooth && !plain))) {
       const op = OPS[s.state.globalCompositeOperation] ?? 0;
       const spec = new Float64Array([op, galpha, smooth && !plain ? 1 : 0, ...s.state.m, sx, sy, sw, sh, dx, dy, dw, dh]);

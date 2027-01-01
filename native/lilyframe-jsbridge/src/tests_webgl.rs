@@ -57,6 +57,25 @@ fn a_webgl_canvas_draws_and_its_pixels_reach_the_host() {
     assert_eq!(out, "0,0,255,255 true");
 }
 
+/// An image that replaces a whole canvas ("copy"), at its size, gives it its pixels as they are.
+#[test]
+fn an_image_that_replaces_a_canvas_gives_it_its_pixels() {
+    let w = page();
+    let out = w.eval(
+        "const c = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c.getContext('2d'); };
+         const from = c(8, 6), to = c(4, 3), px = from.createImageData(8, 6);
+         for (let i = 0; i < px.data.length; i++) px.data[i] = i % 4 === 3 ? [255, 128, 1, 0][(i >> 2) % 4] : (i * 37) % 256;
+         from.putImageData(px, 0, 0);
+         const same = (x, y) => String(to.getImageData(0, 0, 4, 3).data) === String(from.getImageData(x, y, 4, 3).data), r = [];
+         to.fillRect(0, 0, 4, 3); to.globalCompositeOperation = 'copy';
+         to.drawImage(from.canvas, -2, -1); r.push(same(2, 1));
+         to.drawImage(from.canvas, 4, 3, 4, 3, 0, 0, 4, 3); r.push(same(4, 3));
+         to.setTransform(1, 0, 0, 1, -1, -2); to.drawImage(from.canvas, 0, 0); r.push(same(1, 2)); to.resetTransform();
+         r.join(' ')",
+    );
+    assert_eq!(out, "true true true");
+}
+
 #[test]
 #[cfg(target_os = "macos")]
 fn a_canvas_has_one_context_kind_and_the_interfaces_are_not_constructible() {

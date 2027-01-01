@@ -246,6 +246,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         if present & (1 << 6 | ROOT) != 0 || self.ws.records[was as usize].flags & AWAY != 0 || self.holds_floats(child, depth + 1) {
             return Ok(false);
         }
+        // (Kept as a block below the floats before it, which something in it may reach now: `below_floats`.)
+        if self.rises(child, depth + 1) && self.holds_floats(before.node, depth) {
+            return Ok(false);
+        }
         let (floats, flexed) = (self.ws.exclusions.len(), self.flexed);
         if let Some(width) = column {
             // An item: as high as before when nothing says it how high to be (what the column has of it: `flex`).
