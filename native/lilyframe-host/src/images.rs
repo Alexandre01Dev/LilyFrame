@@ -975,6 +975,29 @@ pub fn wait_decoded(seen: u64, most: std::time::Duration) {
     let ended = ENDED.0.lock().unwrap_or_else(|e| e.into_inner());
     let _ = ENDED.1.wait_timeout_while(ended, most, |n| *n <= seen);
 }
+/// A worker's place among the decodes running, given back when it ends.
+struct Place(u64);
+
+impl Place {
+    fn taken(pixels: u64) -> Place {
+        DECODING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        DECODING_PIXELS.fetch_add(pixels, std::sync::atomic::Ordering::SeqCst);
+        Place(pixels)
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        DECODING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        DECODING_PIXELS.fetch_sub(self.0, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn decode_ended() {
+    *ENDED.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+    ENDED.1.notify_all();
+}
+
 /// An image of more pixels than this is uploaded no larger than it is drawn, whatever `displayed` says (a 10 px image
 /// of a file declaring 8,000 by 8,000 asked 256 MB of texture).
 pub const NATURAL_TEXTURE_PIXELS: u64 = 1 << 22;
@@ -1949,13 +1972,6 @@ impl ImageStore {
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         DECODING_PIXELS.fetch_add(pixels, Ordering::SeqCst);
         let worker = std::thread::Builder::new().name("lilyframe-image".into()).spawn(move || {
-            struct Place(u64);
-            impl Drop for Place {
-                fn drop(&mut self) {
-                    DECODING.fetch_sub(1, Ordering::SeqCst);
-                    DECODING_PIXELS.fetch_sub(self.0, Ordering::SeqCst);
-                }
-            }
             let _place = Place(pixels);
             let bytes = from.as_deref().and_then(web_image_bytes).or_else(|| {
                 let still = |a: &String| {
@@ -1996,8 +2012,7 @@ impl ImageStore {
             }));
             let _ = send.send(decoded);
             drop(_place);
-            *ENDED.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
-            ENDED.1.notify_all();
+            decode_ended();
         });
         if worker.is_err() {
             // (No thread to be had now: the picture is as good as it was, and waits for one.)
@@ -2399,11 +2414,16 @@ impl ImageStore {
         }
         let t = ImageTexture { texture, width, height };
         self.count_upload(texture, pixels as usize * 4);
+        let mut smaller = false;
         match board {
             Some(board) => {
                 self.shown_boards.push((texture, board));
                 // (Nothing was written by the host's own upload: the card is given another picture all the same.)
                 self.on_boards += 1;
+            }
+            // (Opened whole by who asked for it ahead, and drawn smaller: made so from what is there.)
+            None if made.is_none() && made != wanted && rounded.is_none() && shown_frame.is_none() && (tw, th) == (width, height) => {
+                smaller = wanted.is_some_and(|to| self.shrink(key, rgba, (tw, th), (width, height), to));
             }
             None => crate::decode::done_with(rgba),
         }
@@ -2416,10 +2436,54 @@ impl ImageStore {
         if made != wanted {
             // (As if asked for from now: what stands for it goes once it is there.)
             self.asked.insert(keys(wanted).1, self.clock + 1);
-            self.raster_pixels(key, wanted);
+            if !smaller {
+                self.raster_pixels(key, wanted);
+            }
             return None;
         }
         Some(t)
+    }
+
+    /// Whether a picture can be drawn in this frame without anything begun for it: true once it is open, or shown at some size; false
+    /// while a worker opens it, which goes on for who asks; None when neither. (In a page whose frames are given one by one, each
+    /// waits for its own pictures: none stands for another.)
+    pub fn there(&mut self, address: &str) -> Option<bool> {
+        if self.frames_given {
+            return None;
+        }
+        let address = self.drawable(address).to_owned();
+        let shown = |v: &Variant| self.uploaded.get(&v.key).is_some_and(|t| t.texture != 0);
+        if self.images.contains_key(&address) || self.variants.get(&address).is_some_and(|all| all.iter().any(shown)) {
+            return Some(true);
+        }
+        let (frame, most) = (self.frame, self.decode_time);
+        let coming = self.decoding.get_mut(&address)?;
+        coming.asked = frame;
+        match coming.done(most) {
+            Some(false) => None,
+            there => Some(there.is_some()),
+        }
+    }
+
+    /// The pixels of a picture that is open made smaller by a worker, for the size `to` it is drawn at: its file is not opened again
+    /// for that. False when there is no worker to be had.
+    fn shrink(&mut self, address: &str, rgba: Vec<u8>, (w, h): (u32, u32), natural: (u32, u32), to: (u32, u32)) -> bool {
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        let place = Place::taken(u64::from(w) * u64::from(h));
+        let worker = std::thread::Builder::new().name("lilyframe-image".into()).spawn(move || {
+            let smaller = downscale(&rgba, w as usize, h as usize, to.0 as usize, to.1 as usize);
+            crate::decode::done_with(rgba);
+            let _ = send.send(Some(Decoded { natural, width: to.0, height: to.1, rgba: smaller, motion: None, board: None }));
+            drop(place);
+            decode_ended();
+        });
+        if worker.is_err() {
+            return false;
+        }
+        trace_image!("smaller", format!("{address}@{}x{}", to.0, to.1), "{}: made {}x{} from its pixels, not opened again", traced(address), to.0, to.1);
+        let coming = Decoding { pixels: receive, since: std::time::Instant::now(), asked: self.frame, at: Some(to), at_asked: self.frame, ahead: false, came: None, told: None };
+        self.decoding.insert(address.to_owned(), coming);
+        true
     }
 
     /// What stands for a raster image not ready at the size it is drawn at (`raster_image` gave none): the last of its

@@ -1472,6 +1472,10 @@ impl Host for EngineHost<'_> {
         self.images.take_refused(key)
     }
 
+    fn image_there(&mut self, address: &str) -> Option<bool> {
+        self.images.there(address)
+    }
+
     fn image_meanwhile(&mut self, key: &str) -> Option<ImageTexture> {
         self.images.meanwhile(key)
     }

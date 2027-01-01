@@ -21,6 +21,8 @@ use crate::selection::{SelectionStyle, TextSelection};
 
 #[path = "view_gone.rs"]
 mod gone;
+#[path = "view_changing.rs"]
+mod changing;
 #[path = "view_moving.rs"]
 mod moving;
 #[path = "view_painted.rs"]
@@ -221,6 +223,11 @@ pub trait Host: Textures {
     /// in the room and the time the others leave. False: this host makes none ready, and is asked for none.
     fn pictures_ahead(&mut self, _on: bool) -> bool {
         false
+    }
+    /// Whether a picture can be drawn in this frame, nothing being begun for it: true; false when it is being opened; None when it is
+    /// neither, and for a host that does not say (`ImageStore::there`).
+    fn image_there(&mut self, _address: &str) -> Option<bool> {
+        None
     }
     /// What stands for a picture `image` gave none of, at the size it was last drawn at (`ImageStore::meanwhile`).
     fn image_meanwhile(&mut self, _key: &str) -> Option<ImageTexture> {
@@ -1242,6 +1249,8 @@ pub struct View {
     /// The large gradients workers make, by the nodes that wait for them; the rasters of nodes that went.
     gradients_waited: gone::Waited,
     gradients_moving: moving::Moving,
+    /// What the boxes whose picture changes show until the new one is there.
+    changing: changing::Changing,
     rasters_gone: gone::Gone,
     rasters_pending: bool,
     /// The pictures drawn, kept for the next frame (`view_painted`).
@@ -1754,7 +1763,7 @@ impl View {
             subtrees_version: _, region_nodes: _, anchored: _, anchor_nodes: _, view_anchored: _, anchor_written: _, core_anchors: _, on_paths: _,
             sticky_for: _, sticky_at: _, sticky_boxes: _, sticky_of: _, sticky_offsets: _, iframes: _, iframe_nodes: _, own_fonts: _, fonts_changed: _,
             animations_started: _, clocks_set: _, late_moments: _, motion_stale: _, motion_stale_lays: _, motion_core_transformed: _, frame_step: _,
-            text_corrected: _, mut shown_rasters, mut twin_rasters, new_rasters: _, mut gradient_bands, bands_drawn: _, mut gradients_waited, gradients_moving: _, rasters_gone, rasters_pending: _, painted: _, late_svgs: _,
+            text_corrected: _, mut shown_rasters, mut twin_rasters, new_rasters: _, mut gradient_bands, bands_drawn: _, mut gradients_waited, gradients_moving: _, changing: _, rasters_gone, rasters_pending: _, painted: _, late_svgs: _,
             images_decoding: _, previous: _, adoption: _, window_border: _, apart: _,
         } = old;
         (self.transition, self.rasters_let_go) = (transition, rasters_let_go);
@@ -2545,6 +2554,7 @@ impl View {
             bands_drawn: Vec::new(),
             gradients_waited: Default::default(),
             gradients_moving: Default::default(),
+            changing: Default::default(),
             rasters_gone: Default::default(),
             rasters_pending: false,
             painted: painted::PaintedPictures::default(),
@@ -4728,6 +4738,7 @@ impl View {
         self.rasters_went(went.0.into_iter().chain(went.1).chain(went.2), self.frames);
         self.gradients_waited.remap(&place);
         self.gradients_moving.remap(&place);
+        self.changing.remap(&place);
         remap_in_place(&mut self.new_rasters, &place);
         self.bands_drawn.clear();
         remap_in_place(&mut self.late_svgs, &place);
@@ -5759,6 +5770,7 @@ impl View {
         self.pinch.fit(self.window_size());
         self.rasters_pending = false;
         self.images_decoding = false;
+        self.forget_bare_boxes();
         self.let_go_of_older(host);
         self.painted.begin_frame(self.frames);
         self.wake = None;
@@ -8623,6 +8635,12 @@ impl View {
             if moves {
                 host.gradients_at_once(true);
             }
+            // (A photograph, or any picture a worker opens: not one drawn here, a gradient or an svg.)
+            let opened = gradient.is_none() && !sized && late.is_none() && !self.changing.standing;
+            let of = moving::place(layer, mask);
+            if opened {
+                self.changing.wants(n, of, &image.address);
+            }
             let mut texture = match late {
                 Some(shown) => Some(shown),
                 None if inner > 0.5 => host.image(&key, Some((area.w, area.h, inner)), shown),
@@ -8665,6 +8683,19 @@ impl View {
                 // (One it had at another size is stretched until then: a background that grew with the scroll was gone for the
                 // time of a decode at each of its sizes, a flash of what is under it.)
                 texture = host.image_meanwhile(&key);
+                // (Another picture than the box had: that one until then, placed and sized as it was.)
+                if texture.is_none() && opened {
+                    if !host.image_pending(&key) {
+                        self.changing.fails(n, of);
+                    } else if let Some(address) = self.stand_in(host, n, of) {
+                        stays = false;
+                        let former = crate::page::Image { address, under: None, ..image.clone() };
+                        self.changing.standing = true;
+                        self.paint_image_list(host, list, n, std::slice::from_ref(&former), border, radius, scale, mask, placement, canvas);
+                        self.changing.standing = false;
+                        continue;
+                    }
+                }
             } else if sized && texture.is_some() {
                 if gradient.is_some() {
                     self.gradients_waited.ask(n, None, self.frames);
@@ -8675,6 +8706,9 @@ impl View {
                 {
                     self.let_go_of_shown(host, n, &tracked);
                 }
+            }
+            if opened && texture.is_some_and(|t| t.texture != 0) {
+                self.changing.shows(n, of);
             }
             let Some(texture) = texture.filter(|t| t.texture != 0) else {
                 if host.image_refused(&key) {
