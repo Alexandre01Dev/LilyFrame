@@ -168,6 +168,13 @@ class Picture(NamedTuple):
         starts = range(y * self.stride + x * 4, (y + height) * self.stride, self.stride)
         return b"".join(self.pixels[start : start + width * 4] for start in starts)
 
+    def save(self, path: _PathLike) -> None:
+        """Keeps it in a PNG file. For the RGBA pixels of a view, not for BGRA ones (`Format.BGRA`)."""
+        from ._png import png
+
+        with open(path, "wb") as file:
+            file.write(png(self))
+
 
 class Event(NamedTuple):
     kind: int

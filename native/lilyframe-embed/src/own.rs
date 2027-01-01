@@ -4,8 +4,9 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::describe::{Description, Stamp};
@@ -13,8 +14,9 @@ use crate::error::{Answer, Failure, Status};
 use crate::json;
 use crate::library::{self, Folder};
 
-/// A build that takes longer than this is stopped.
+/// A build that takes longer than this is stopped; the first native one compiles Froglet's own runtime too.
 const LONGEST: Duration = Duration::from_secs(180);
+const LONGEST_NATIVE: Duration = Duration::from_secs(300);
 const MAX_WATCHED: usize = 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,7 +101,12 @@ impl Own {
 
     /// What it gives, when it is built and its files have not changed since.
     pub fn ready(&self) -> Option<Arc<Description>> {
-        self.built().ok().filter(|d| !d.stale()).map(Arc::new)
+        self.built().ok().filter(|d| !d.stale() && !self.wants_native(d)).map(Arc::new)
+    }
+
+    /// Whether it is built as bytecode alone, nothing here runs bytecode, and there is a frog to make it native.
+    fn wants_native(&self, d: &Description) -> bool {
+        d.native.is_none() && d.bytecode.is_some() && library::machine().is_err() && library::frog().is_some()
     }
 
     pub fn built(&self) -> Result<Description, String> {
@@ -195,15 +202,81 @@ pub fn sentences(problems: &[Problem]) -> String {
     if all.is_empty() { "the build failed without a word".to_owned() } else { all.join("\n") }
 }
 
-pub type Built = Result<(Arc<Description>, Vec<Problem>), Vec<Problem>>;
+/// What a build gives.
+#[derive(Debug)]
+pub struct Made {
+    pub description: Arc<Description>,
+    /// Its warnings.
+    pub problems: Vec<Problem>,
+    /// What the application is told of the build itself, on the console.
+    pub said: Option<String>,
+}
 
-/// Builds it on a thread of its own, then wakes the view. (The page there, if any, goes on meanwhile.)
-pub fn build(own: Arc<Own>, view: u64) -> Receiver<Built> {
+pub type Built = Result<Made, Vec<Problem>>;
+
+/// A build asked for; dropped, nobody waits for it any more.
+pub struct Asked {
+    told: Receiver<Built>,
+    unwanted: Arc<AtomicBool>,
+}
+
+impl Asked {
+    /// What it gave, once it has ended.
+    pub fn ended(&self) -> Result<Built, TryRecvError> {
+        self.told.try_recv()
+    }
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        self.unwanted.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The pages frog is building now, whoever asked: one build at a time writes a page's files.
+static UNDER_WAY: (Mutex<Vec<PathBuf>>, Condvar) = (Mutex::new(Vec::new()), Condvar::new());
+
+struct UnderWay(PathBuf);
+
+impl UnderWay {
+    /// Waits for the end of the build of `file` that is under way. True: there was one.
+    fn take(file: &Path) -> (UnderWay, bool) {
+        let mut all = UNDER_WAY.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut waited = false;
+        while all.iter().any(|f| f == file) {
+            waited = true;
+            all = UNDER_WAY.1.wait(all).unwrap_or_else(PoisonError::into_inner);
+        }
+        all.push(file.to_owned());
+        (UnderWay(file.to_owned()), waited)
+    }
+}
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        UNDER_WAY.0.lock().unwrap_or_else(PoisonError::into_inner).retain(|f| *f != self.0);
+        UNDER_WAY.1.notify_all();
+    }
+}
+
+/// Builds it on a thread of its own, then wakes the view. (The page there, if any, goes on meanwhile.) Files saved during a
+/// build are for the next one, which starts once that one has ended: one, however many times they were saved.
+pub fn build(own: Arc<Own>, view: u64) -> Asked {
     let (tell, told) = channel();
+    let unwanted = Arc::new(AtomicBool::new(false));
     let work = {
-        let (own, tell) = (own.clone(), tell.clone());
+        let (own, tell, unwanted) = (own.clone(), tell.clone(), unwanted.clone());
         move || {
-            let _ = tell.send(run(&own));
+            let (_mine, waited) = UnderWay::take(&own.folder.join(&own.file));
+            if unwanted.load(Ordering::Relaxed) {
+                return;
+            }
+            // (The build that was waited for may have read what was saved.)
+            let ready = if waited { own.ready() } else { None };
+            let _ = tell.send(match ready {
+                Some(description) => Ok(Made { description, problems: Vec::new(), said: None }),
+                None => run(&own),
+            });
             if let Ok(shared) = crate::view::find(view) {
                 shared.news();
             }
@@ -212,7 +285,20 @@ pub fn build(own: Arc<Own>, view: u64) -> Receiver<Built> {
     if let Err(e) = std::thread::Builder::new().name("lilyframe build".into()).spawn(work) {
         let _ = tell.send(Err(vec![Problem::plain(format!("no thread to build {}: {e}", own.file))]));
     }
-    told
+    Asked { told, unwanted }
+}
+
+/// Said once in the program's life: why a page takes seconds to come, and that the next save will too.
+static SAID_NATIVE: AtomicBool = AtomicBool::new(false);
+
+fn made_native(file: &str, took: Duration) -> Option<String> {
+    (!SAID_NATIVE.swap(true, Ordering::Relaxed)).then(|| {
+        format!(
+            "{file} was made native code in {:.1} s, because this frog comes without the library that runs a page as it is written ({}). It will be at each save: the first one is the longest. Native code has no limits: a loop without an end is not stopped",
+            took.as_secs_f64(),
+            library::library_name("fletvm_dom")[0]
+        )
+    })
 }
 
 fn run(own: &Own) -> Built {
@@ -229,8 +315,8 @@ fn run(own: &Own) -> Built {
                         own.file
                     ))
                 };
-                let warned = if d.resized() { vec![said()] } else { Vec::new() };
-                Ok((Arc::new(d), warned))
+                let problems = if d.resized() { vec![said()] } else { Vec::new() };
+                Ok(Made { description: Arc::new(d), problems, said: None })
             }
             Err(_) => one(format!(
                 "{} is not built, and there is no frog here to build it: name Froglet's compiler in lfe_library_options.frog or $LILYFRAME_FROG, or run `frog embed {}` before",
@@ -239,8 +325,12 @@ fn run(own: &Own) -> Built {
             )),
         };
     };
+    // (Where nothing runs bytecode, the page's program is made native.)
+    let native = library::machine().is_err();
+    let began = Instant::now();
     let mut child = match Command::new(&frog)
         .args(["embed", "--json"])
+        .args(native.then_some("--release"))
         .arg(&file)
         .current_dir(&own.folder)
         .stdin(Stdio::null())
@@ -262,7 +352,8 @@ fn run(own: &Own) -> Built {
         })
     };
     let (out, err) = (read(out.map(|o| Box::new(o) as _)), read(err.map(|e| Box::new(e) as _)));
-    let end = Instant::now() + LONGEST;
+    let longest = if native { LONGEST_NATIVE } else { LONGEST };
+    let end = Instant::now() + longest;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -270,7 +361,7 @@ fn run(own: &Own) -> Built {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return one(format!("building {} took more than {} s: it was stopped", own.file, LONGEST.as_secs()));
+                return one(format!("building {} took more than {} s: it was stopped", own.file, longest.as_secs()));
             }
         }
     };
@@ -285,9 +376,14 @@ fn run(own: &Own) -> Built {
         ));
     };
     let part = |name: &str| answer.iter().find(|(n, _)| n == name).map(|(_, v)| *v);
-    let problems: Vec<Problem> =
+    let mut problems: Vec<Problem> =
         part("diagnostics").and_then(json::items).unwrap_or_default().into_iter().filter_map(Problem::read).collect();
     if part("ok") != Some("true") {
+        // (That a native library could not be made is frog's word; why is clang's, beside it.)
+        let clang: String = err.trim().chars().take(2000).collect();
+        if native && !clang.is_empty() && problems.iter().any(|p| p.error) {
+            problems.push(Problem::plain(clang));
+        }
         return Err(if problems.iter().any(|p| p.error) {
             problems
         } else {
@@ -295,7 +391,10 @@ fn run(own: &Own) -> Built {
         });
     }
     match own.built() {
-        Ok(d) => Ok((Arc::new(d), problems)),
+        Ok(d) => {
+            let said = if native { made_native(&own.file, began.elapsed()) } else { None };
+            Ok(Made { description: Arc::new(d), problems, said })
+        }
         Err(why) => one(why),
     }
 }
@@ -323,7 +422,8 @@ mod tests {
         std::fs::write(&code, "x").unwrap();
         assert_eq!(own.built().err().as_deref(), Some("what hud.fletx was built into is gone"));
         std::fs::write(&page, "x").unwrap();
-        assert!(own.ready().is_some());
+        // (It is bytecode alone: made native where there is a frog and nothing to run that.)
+        assert_eq!(own.ready().is_some(), library::machine().is_ok() || library::frog().is_none());
         std::fs::remove_file(&code).unwrap();
         assert!(own.ready().is_none());
         std::fs::remove_dir_all(&folder).unwrap();

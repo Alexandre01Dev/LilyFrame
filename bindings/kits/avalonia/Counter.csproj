@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="LilyFrame.Avalonia" Version="0.0.1" />
+    <PackageReference Include="Avalonia.Desktop" Version="11.2.8" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.2.8" />
+    <!-- The page goes beside the program, where LilyFrameView looks for it. -->
+    <Content Include="counter.html" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

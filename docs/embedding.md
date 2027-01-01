@@ -55,6 +55,11 @@ scroll are not). A build that fails leaves the page there and says why, with the
 A call that never ends is ended after 100,000,000 turns of its loops (6 to 13 s here), one that would hold more than 512 MB at once,
 with the file and the line; the next call is answered. (`$FLETVM_STEPS` and `$FLETVM_MEMORY` set other bounds, 0 none. Pages built
 with `--release` are native code and have none.)
+A page is bytecode while it is written, which `libfletvm_dom` runs: beside the library, beside frog, or named by `$LILYFRAME_FLETVM`. The
+public frog does not hold that file yet. With such a frog the library asks for native code instead, which needs clang: some seconds at
+each save, ten or so the first time, said once on the console. Native code has none of the limits above: a loop without an end holds the
+program. Where a page built as bytecode finds neither the file nor a frog, it does not come, and the call that waits, the event and the
+console say why.
 
 **What ships.** `frog embed --release ui/hud.fletx` builds a page ahead (a folder's name does when it holds one `.fletx` alone). The
 shipped program holds the page's folder, `lilyframe_embed`, `lilyframe_jsbridge` when a page has JavaScript or it opens an address,
@@ -93,7 +98,7 @@ starts one. In each folder, "What was run" and "Limits" say the rest.
 | Input | Pointer, wheel and trackpad, keys, typed text, an input method's text being composed. The page tells its cursor, its caret's place, what was copied, which address the user asked to open. |
 | Messages | JSON both ways: `lilyframe.postMessage` and `lilyframe.onmessage` in the page, `LFE_EVENT_MESSAGE` and `lfe_view_post` in the application. |
 | Threads | The application runs the page (`lfe_view_update`), or a thread of the library's does (`LFE_VIEW_THREADED`). |
-| Scripts | JavaScript, with `liblilyframe_jsbridge` beside the library. Without it a page is shown, its scripts do not run. A page's logic may be Froglet instead ([below](#a-page-whose-logic-is-froglet)). |
+| Scripts | JavaScript, with `liblilyframe_jsbridge` beside the library (`LILYFRAME_LOG=1` in the environment: which file it is, on the standard error). Without it a page is shown, its scripts do not run. A page's logic may be Froglet instead ([below](#a-page-whose-logic-is-froglet)). |
 
 ### What a page may do
 

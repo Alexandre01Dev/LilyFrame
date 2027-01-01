@@ -1092,6 +1092,9 @@ What Chromium does that we had otherwise:
 - A 404 whose body is a picture fires `load`. An answer cut before the picture's data is an `error`; cut after, a `load`.
   (Every length of 8 small files, in `tests/images/cut.txt`: PNG up to its first IDAT, JPEG its scan, GIF its first image,
   WebP its first frame, BMP its header.)
+- A photograph whose colours are kept at half its size has them spread over its points as Chromium's library spreads them, where
+  Apple's does otherwise: on the Mac, the pictures of 1 January 2027 differ from those of before by half a level in the mean, and by more
+  than 10, 27 at most, on one point in a thousand, along edges. One whose colours are whole is the same; a progressive one, within 3.
 
 Not done: the page of an iframe that is gone leaves a `no-store` picture with the window until the page is left; an
 address with a user's name, an IPv6 host or a host to be written in Punycode is one name only when it is written the same

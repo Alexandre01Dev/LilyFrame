@@ -2,27 +2,10 @@
 
 import argparse
 import json
-import struct
 import sys
-import zlib
 
-from . import Error, EventKind, Page, Picture, Status
-
-
-def png(picture: Picture) -> bytes:
-    """An RGBA picture as a PNG file. PNG keeps colours that are not premultiplied by alpha."""
-    pixels = bytearray(picture.pixels)
-    for number, alpha in enumerate(pixels[3::4]):
-        if 0 < alpha < 255:
-            colour = slice(number * 4, number * 4 + 3)
-            pixels[colour] = bytes(min(255, (value * 255 + alpha // 2) // alpha) for value in pixels[colour])
-    rows = b"".join(b"\0" + pixels[at : at + picture.stride] for at in range(0, len(pixels), picture.stride))
-
-    def chunk(kind: bytes, data: bytes) -> bytes:
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-
-    header = struct.pack(">IIBBBBB", picture.width, picture.height, 8, 6, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b"")
+from . import Error, EventKind, Page, Status
+from ._png import png  # noqa: F401 (where programs have found it)
 
 
 def size(text: str) -> "tuple[int, int]":
@@ -55,8 +38,7 @@ def main() -> int:
                 print(f"{given.page}: {event.text}", file=sys.stderr)
         view.refresh()
         assert view.picture is not None
-        with open(given.out, "wb") as file:
-            file.write(png(view.picture))
+        view.picture.save(given.out)
         print(f"{given.out}: {view.picture.width} by {view.picture.height}")
     return 0
 

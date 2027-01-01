@@ -59,7 +59,9 @@ pub fn settled() -> bool {
 }
 
 fn find_bridge() -> Result<&'static Api, String> {
-    jsbridge::load(&bridge_file()?)
+    let file = bridge_file()?;
+    // (Which one a program took: said when it is asked for, LILYFRAME_LOG=1.)
+    if std::env::var_os("LILYFRAME_LOG").is_some() { jsbridge::load(&file) } else { jsbridge::load_quietly(&file) }
 }
 
 /// Where the JavaScript library is, or should be: nothing is loaded.
@@ -80,7 +82,7 @@ pub fn page_host() -> Option<PathBuf> {
     settings().page_host
 }
 
-fn library_name(stem: &str) -> [String; 2] {
+pub fn library_name(stem: &str) -> [String; 2] {
     let ext = if cfg!(windows) {
         "dll"
     } else if cfg!(target_os = "macos") {
@@ -91,20 +93,19 @@ fn library_name(stem: &str) -> [String; 2] {
     [format!("lib{stem}.{ext}"), format!("{stem}.{ext}")]
 }
 
-/// Froglet's machine, which runs bytecode: beside this library, else `$LILYFRAME_FLETVM`, else as frog is installed with it
-/// (`<frog>/../../fletvm`).
+/// Froglet's machine, which runs bytecode: beside this library, else as frog is installed with it (`<frog>/../../fletvm`), which
+/// is the one of its version, else `$LILYFRAME_FLETVM`. Never the current folder.
 pub fn machine() -> Result<PathBuf, String> {
     let names = library_name("fletvm_dom");
     let within = |folder: &Path| names.iter().map(|n| folder.join(n)).find(|p| p.is_file());
     if let Some(found) = own_file().and_then(|f| f.parent().and_then(within)) {
         return Ok(found);
     }
-    if let Some(told) = std::env::var_os("LILYFRAME_FLETVM").map(PathBuf::from).filter(|p| p.is_absolute() && p.is_file()) {
-        return Ok(told);
-    }
     let installed =
         frog().and_then(|f| std::fs::canonicalize(f).ok()).and_then(|f| within(&f.parent()?.parent()?.join("fletvm")));
-    installed.ok_or_else(|| format!("{} is not beside this library, nor named by $LILYFRAME_FLETVM: it runs a page's bytecode (`frog embed --release` makes a page that does without)", names[0]))
+    let told = || std::env::var_os("LILYFRAME_FLETVM").map(PathBuf::from).filter(|p| p.is_absolute() && p.is_file());
+    installed.or_else(told).ok_or_else(|| format!("{} is not beside this library, nor beside frog, nor named by $LILYFRAME_FLETVM: it runs bytecode, which frog makes of a page while it is written. \
+             `frog embed <page>.fletx --release` makes the page's program native, which needs nothing more, and `--for <kit>` puts it in a kit", names[0]))
 }
 
 /// Froglet's compiler, for development: the one named, else `$LILYFRAME_FROG`, else the `frog` of the PATH.

@@ -771,6 +771,7 @@ namespace LilyFrame.Embed
             }
             else if (said.Kind == EventKind.Console && said.Value == 2)
             {
+                _reported = said.Text;
                 _report(said.Text);
             }
             else if (said.Kind == EventKind.LoadFailed && (_reported == null || !said.Text.Contains(_reported)))

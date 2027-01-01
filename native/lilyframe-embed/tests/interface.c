@@ -21,6 +21,10 @@
 #include <time.h>
 #include <unistd.h>
 
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#endif
+
 static int failures, checks;
 
 static void check(int ok, const char *what, int line) {
@@ -1833,6 +1837,216 @@ static void links(const char *scratch) {
     IS(lfe_view_destroy(view), LFE_OK);
 }
 
+/* Whether the load that failed just now failed for want of Froglet's machine, which the public frog does not have beside it. */
+static int no_machine(const char *why) {
+    return strstr(why, "fletvm_dom") != NULL && strstr(why, "is not beside this library") != NULL;
+}
+
+/* A page that frog built as bytecode, where nothing runs bytecode: why, and what to do, in the answer of the call that waits, in
+ * the events and on the console, without waiting for anything. */
+static void machineless(const char *scratch) {
+    char folder[1024], path[2048], text[4096] = "", was[2048] = "", frog[2048] = "";
+    printf("a page's bytecode, and nothing to run it\n");
+    if (getenv("LILYFRAME_FLETVM")) snprintf(was, sizeof was, "%s", getenv("LILYFRAME_FLETVM"));
+    if (getenv("LILYFRAME_FROG")) snprintf(frog, sizeof frog, "%s", getenv("LILYFRAME_FROG"));
+    unsetenv("LILYFRAME_FLETVM");
+    setenv("LILYFRAME_FROG", "", 1); /* (none at all: one that is there would make the page native) */
+    snprintf(folder, sizeof folder, "%s/machineless", scratch);
+    snprintf(path, sizeof path, "mkdir -p '%s/.lily/embed' '%s/.lily/froglet'", folder, folder);
+    CHECK(system(path) == 0);
+    write_file(folder, "hud.html", "<!doctype html><script type=\"application/froglet\" src=\"hud_embed.flet\"></script><main></main>");
+    write_file(folder, ".lily/froglet/hud_embed.fletbc", "bytecode");
+    write_file(folder, ".lily/embed/hud.json",
+               "{\"format\":1,\"kind\":\"page\",\"name\":\"hud\",\"prefix\":\"hud_embed\",\"page\":\"hud.html\",\"native\":{},"
+               "\"bytecode\":\".lily/froglet/hud_embed.fletbc\",\"sources\":[],\"values\":[],\"functions\":"
+               "[{\"name\":\"version\",\"parameters\":[],\"returns\":\"Int\"}],\"application\":[],\"types\":[],\"styles\":[]}");
+    for (uint32_t flags = 0; flags <= LFE_VIEW_THREADED; flags += LFE_VIEW_THREADED) {
+        lfe_view_options options = {.size = sizeof options, .width = 200, .height = 100, .scale = 1, .flags = flags};
+        lfe_view view;
+        lfe_event e = {.size = sizeof e};
+        uint32_t call = 0;
+        int failed = 0, console = 0;
+        IS(lfe_view_create(LFE_ABI_VERSION, &options, &view), LFE_OK);
+        IS(lfe_view_call(view, "version", "[]", 2, &call), LFE_OK);
+        opens(view, folder, "hud.fletx");
+        double from = now();
+        IS(lfe_view_result(view, call, 20000, text, sizeof text, NULL), LFE_CALL_FAILED);
+        CHECK(now() - from < 5);
+        lfe_last_error(text, sizeof text, NULL);
+        printf("  %s\n", text);
+        if (!no_machine(text)) {
+            printf("  not run: a machine lies beside the library here\n");
+            IS(lfe_view_destroy(view), LFE_OK);
+            break;
+        }
+        CHECK(strstr(text, "no page is there to answer") != NULL && strstr(text, "--release") != NULL);
+        IS(lfe_view_wait(view, LFE_WAIT_LOADED, 5000), LFE_LOAD_FAILED);
+        while (lfe_view_poll(view, &e, text, sizeof text) == LFE_OK) {
+            failed += e.kind == LFE_EVENT_LOAD_FAILED && strstr(text, "--release") != NULL;
+            console += e.kind == LFE_EVENT_CONSOLE && e.value == 2 && strstr(text, "--release") != NULL;
+        }
+        CHECK(failed == 1 && console == 1);
+        IS(lfe_view_destroy(view), LFE_OK);
+    }
+    if (was[0]) setenv("LILYFRAME_FLETVM", was, 1);
+    if (frog[0]) setenv("LILYFRAME_FROG", frog, 1); else unsetenv("LILYFRAME_FROG");
+}
+
+/* How many lines a file has. */
+static int lines_of(const char *folder, const char *name) {
+    char path[2048];
+    int lines = 0, c;
+    snprintf(path, sizeof path, "%s/%s", folder, name);
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    while ((c = fgetc(f)) != EOF) lines += c == '\n';
+    fclose(f);
+    return lines;
+}
+
+/* The next LOADED within `seconds`, with its value. */
+static int comes_within(lfe_view view, int value, double seconds) {
+    char text[1024];
+    lfe_event e;
+    for (double start = now(); now() - start < seconds;) {
+        if (next(view, LFE_EVENT_LOADED, &e, text, sizeof text)) return e.value == value;
+        lfe_view_wait(view, LFE_WAIT_IDLE, 50);
+    }
+    return 0;
+}
+
+/* A frog without Froglet's machine, as the public one: the page is made native at each save, one build at a time, and the console
+ * says so once. A save that is wrong leaves the page there, with the compiler's own words. */
+static void native(const char *scratch) {
+    char folder[1024], path[4096], script[8192], text[4096] = "", compiler[2048] = "", was[2048] = "";
+    if (getenv("LILYFRAME_FROG")) snprintf(compiler, sizeof compiler, "%s", getenv("LILYFRAME_FROG"));
+    if (getenv("LILYFRAME_FLETVM")) snprintf(was, sizeof was, "%s", getenv("LILYFRAME_FLETVM"));
+    if (!compiler[0]) {
+        printf("no $LILYFRAME_FROG: pages made native are not tried\n");
+        return;
+    }
+    printf("pages made native, where nothing runs bytecode\n");
+    unsetenv("LILYFRAME_FLETVM");
+    snprintf(folder, sizeof folder, "%s/native", scratch);
+    mkdir(folder, 0700);
+    /* (The compiler under another name, which also hides the machine a developer's frog has beside it; two at once are told.) */
+    snprintf(script, sizeof script,
+             "#!/bin/sh\nmkdir \"$0.one\" 2>/dev/null || echo >> \"$0.two\"\necho \"$@\" >> \"$0.begun\"\n'%s' \"$@\"\nstatus=$?\n"
+             "rmdir \"$0.one\" 2>/dev/null\nexit $status\n",
+             compiler);
+    write_file(folder, "frog.sh", script);
+    snprintf(path, sizeof path, "%s/frog.sh", folder);
+    chmod(path, 0700);
+    setenv("LILYFRAME_FROG", path, 1);
+    lfe_view view = view_of(LFE_VIEW_WATCH);
+    shop s = {.view = view};
+    lfe_event e = {.size = sizeof e};
+    int said = 0, compilers = 0;
+    IS(lfe_view_define(view, "price", price, &s), LFE_OK);
+    write_file(folder, "hud.fletx", COUNTS("1", "10"));
+    opens(view, folder, "hud.fletx");
+    uint32_t came = lfe_view_wait(view, LFE_WAIT_LOADED, 300000);
+    lfe_last_error(text, sizeof text, NULL);
+    if (came == LFE_LOAD_FAILED && no_machine(text)) {
+        printf("  not run: a machine lies beside the library here\n");
+    } else if (came != LFE_OK) {
+        printf("  %s\n", text);
+        IS(came, LFE_OK);
+    } else if (strstr((lfe_view_describe(view, text, sizeof text, NULL), text), "\"native\":{}")) {
+        printf("  not run: a machine lies beside the library here\n");
+    } else {
+        CHECK(strcmp(answer(view, "version", "[]"), "10") == 0);
+        /* Saved twice while it is built: one build more, not two, and none beside another. */
+        write_file(folder, "hud.fletx", COUNTS("1", "11"));
+        while (lines_of(folder, "frog.sh.begun") < 2) lfe_view_wait(view, LFE_WAIT_IDLE, 20);
+        write_file(folder, "hud.fletx", COUNTS("1", "12 + 0"));
+        for (double from = now(); now() - from < 0.6;) lfe_view_wait(view, LFE_WAIT_IDLE, 20);
+        write_file(folder, "hud.fletx", COUNTS("1", "13 + 0 + 0"));
+        for (double from = now(); now() - from < 120 && strcmp(answer(view, "version", "[]"), "13") != 0;) lfe_view_wait(view, LFE_WAIT_IDLE, 50);
+        CHECK(strcmp(answer(view, "version", "[]"), "13") == 0);
+        IS(lines_of(folder, "frog.sh.begun"), 3);
+        /* Wrong: the page there stays, and the compiler says where. */
+        while (lfe_view_poll(view, &e, text, sizeof text) == LFE_OK) {
+            if (e.kind == LFE_EVENT_CONSOLE && e.value == 1 && strstr(text, "native")) printf("  %s\n", text), said++;
+        }
+        write_file(folder, "hud.fletx", NOBODY);
+        for (double from = now(); now() - from < 60 && !compilers;) {
+            lfe_view_wait(view, LFE_WAIT_IDLE, 50);
+            while (lfe_view_poll(view, &e, text, sizeof text) == LFE_OK) {
+                compilers += e.kind == LFE_EVENT_DIAGNOSTIC && e.value == 2 && strstr(text, "nobody") != NULL;
+                said += e.kind == LFE_EVENT_CONSOLE && strstr(text, "native") != NULL;
+            }
+        }
+        CHECK(compilers >= 1);
+        CHECK(strcmp(answer(view, "version", "[]"), "13") == 0);
+        write_file(folder, "hud.fletx", COUNTS("1", "14"));
+        CHECK(comes_within(view, 1, 120));
+        CHECK(strcmp(answer(view, "version", "[]"), "14") == 0);
+        CHECK(said == 1);
+        IS(lines_of(folder, "frog.sh.two"), 0);
+    }
+    IS(lfe_view_destroy(view), LFE_OK);
+    setenv("LILYFRAME_FROG", compiler, 1);
+    if (was[0]) setenv("LILYFRAME_FLETVM", was, 1);
+}
+
+/* What this process holds, in MB; 0 where it is not known. */
+static double holds(void) {
+#if defined(__APPLE__)
+    task_vm_info_data_t info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    return task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS ? (double)info.phys_footprint / 1048576 : 0;
+#elif defined(__linux__)
+    long all = 0, here = 0;
+    FILE *f = fopen("/proc/self/statm", "r");
+    if (!f) return 0;
+    if (fscanf(f, "%ld %ld", &all, &here) != 2) here = 0;
+    fclose(f);
+    return (double)here * (double)sysconf(_SC_PAGESIZE) / 1048576;
+#else
+    return 0;
+#endif
+}
+
+/* A page saved ten times, with whatever this frog has to run it: how long each takes, and what is kept of the ones before. */
+static void edited(const char *scratch) {
+    if (!getenv("LILYFRAME_FROG") || !*getenv("LILYFRAME_FROG")) {
+        printf("no $LILYFRAME_FROG: a page saved ten times is not tried\n");
+        return;
+    }
+    char folder[1024], text[4096] = "", version[32];
+    double first = 0, longest = 0, all = 0;
+    snprintf(folder, sizeof folder, "%s/edited", scratch);
+    mkdir(folder, 0700);
+    lfe_view view = view_of(LFE_VIEW_WATCH);
+    shop s = {.view = view};
+    IS(lfe_view_define(view, "price", price, &s), LFE_OK);
+    write_file(folder, "hud.fletx", COUNTS("1", "100"));
+    opens(view, folder, "hud.fletx");
+    IS(lfe_view_wait(view, LFE_WAIT_LOADED, 300000), LFE_OK);
+    CHECK(comes_within(view, 0, 10));
+    lfe_view_describe(view, text, sizeof text, NULL);
+    printf("a page saved ten times, %s\n", strstr(text, "\"native\":{}") ? "run by Froglet's machine" : "made native");
+    for (int i = 1; i <= 10; i++) {
+        char source[1024];
+        snprintf(source, sizeof source, COUNTS("1", "%d"), 100 + i);
+        snprintf(version, sizeof version, "%d", 100 + i);
+        double from = now();
+        write_file(folder, "hud.fletx", source);
+        CHECK(comes_within(view, 1, 120));
+        double took = now() - from;
+        CHECK(strcmp(answer(view, "version", "[]"), version) == 0);
+        printf("  save %d: %.2f s, %.0f MB\n", i, took, holds());
+        all += took;
+        longest = took > longest ? took : longest;
+        if (i == 1) first = holds();
+    }
+    printf("  ten saves: %.2f s each, %.2f at most; %.0f MB after the first, %.0f after the tenth\n", all / 10, longest, first, holds());
+    /* (What a page's library holds stays with the process: some 1 MB a save when it is native.) */
+    CHECK(holds() - first < 40);
+    IS(lfe_view_destroy(view), LFE_OK);
+}
+
 /* The library's file is replaced (built again, brought up to date) while a program runs: pages of Froglet there go on, and one
  * more says what is the matter. With a copy of the library, which is opened as a second one. */
 static void replaced(const char *scratch) {
@@ -1878,7 +2092,14 @@ static void replaced(const char *scratch) {
     for (int i = 0; i < 3; i++) {
         IS(its_lfe_view_create(LFE_ABI_VERSION, &options, &views[i]), LFE_OK);
         IS(its_lfe_view_open(views[i], page), LFE_OK);
-        IS(its_lfe_view_wait(views[i], LFE_WAIT_LOADED, 30000), i < 2 ? LFE_OK : LFE_LOAD_FAILED);
+        uint32_t came = its_lfe_view_wait(views[i], LFE_WAIT_LOADED, 30000);
+        its_lfe_last_error(text, sizeof text, NULL);
+        if (i == 0 && came == LFE_LOAD_FAILED && no_machine(text)) {
+            printf("  not run: no libfletvm_dom\n");
+            IS(its_lfe_view_destroy(views[i]), LFE_OK);
+            return;
+        }
+        IS(came, i < 2 ? LFE_OK : LFE_LOAD_FAILED);
         if (i == 1) {
             snprintf(command, sizeof command, "cp '%s' '%s.new' && mv -f '%s.new' '%s'", file, file, file, file);
             CHECK(system(command) == 0);
@@ -1917,6 +2138,9 @@ int main(int argc, char **argv) {
     RUN("stays", stays(argv[2], LFE_VIEW_THREADED));
     RUN("mended", mended(argv[2], 0));
     RUN("mended", mended(argv[2], LFE_VIEW_THREADED));
+    RUN("machineless", machineless(argv[2]));
+    RUN("native", native(argv[2]));
+    RUN("edited", edited(argv[2]));
     RUN("replaced", replaced(argv[2]));
     RUN("saves", saves(argv[2]));
     RUN("links", links(argv[2]));

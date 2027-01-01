@@ -202,15 +202,24 @@ pub fn node_pipes() -> Option<NodePipes> {
     NODE_PIPES.get().copied()
 }
 
-/// The bridge in the library at `path`: loaded the first time, its ABI checked.
+/// The bridge in the library at `path`: loaded the first time, its ABI checked, and said on the standard error.
 pub fn load(path: &Path) -> Result<&'static Api, String> {
+    load_and(path, true)
+}
+
+/// The same without a word: for a library in someone else's program, whose terminal is not ours.
+pub fn load_quietly(path: &Path) -> Result<&'static Api, String> {
+    load_and(path, false)
+}
+
+fn load_and(path: &Path, says: bool) -> Result<&'static Api, String> {
     let loaded = LOADED.get_or_init(|| Mutex::new(Vec::new()));
     let mut loaded = loaded.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, api)) = loaded.iter().find(|(p, _)| p == path) {
         return api.clone();
     }
     let api = open(path).map(|api| &*Box::leak(Box::new(api)));
-    if api.is_ok() {
+    if api.is_ok() && says {
         eprintln!("scripts: the JS bridge from {}", path.display());
     }
     loaded.push((path.to_path_buf(), api.clone()));
