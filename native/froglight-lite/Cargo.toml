@@ -23,6 +23,7 @@ panic = "abort"
 # (Its photographs: built for size, the reader takes twice as long. SPEC.md, 2027-01-01.)
 [profile.release.package.lilyframe_jpeg]
 opt-level = 3
+codegen-units = 1
 
 [profile.release.package.zune-jpeg]
 opt-level = 3
