@@ -5,7 +5,7 @@
 use crate::casing::InvariantCase;
 use crate::compiler::{compile, CompileOptions, CompiledPage, Platform};
 use crate::truetype::TrueType;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 
@@ -1682,12 +1682,37 @@ pub fn read_image_head(address: &str, count: usize) -> Option<(Vec<u8>, u64)> {
         let length = bytes.len() as u64;
         return Some((bytes, length));
     }
+    // (Asked three times of each picture a page shows, by its script, its boxes and its drawing: opening its file took a seventh of
+    // the page's thread while a page showed one after the other.)
+    static READ: Mutex<VecDeque<(String, (u64, std::time::SystemTime), Vec<u8>)>> = Mutex::new(VecDeque::new());
+    const KEPT: usize = 64;
+    let (length, modified) = crate::held::stamp(address)?;
+    if length > MAX_IMAGE_BYTES {
+        return None;
+    }
+    let of_now = modified.map(|m| (length, m));
+    if let Some((_, _, head)) = READ.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().find(|(a, s, _)| Some(*s) == of_now && a == address) {
+        return Some((head[..head.len().min(count)].to_vec(), length));
+    }
     let mut file = crate::held::open(address).ok()?;
     let length = file.length().ok()?;
     if length > MAX_IMAGE_BYTES {
         return None;
     }
-    Some((image_head(&mut file, count).ok()?, length))
+    let head = image_head(&mut file, count).ok()?;
+    // (Those that are enough for anyone, 4 KB each at most.)
+    if let Some(stamp) = of_now.filter(|s| s.0 == length)
+        && count >= FIRST
+        && (head.len() == FIRST && says_its_frame(&head) || head.len() < FIRST && head.len() as u64 == length)
+    {
+        let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
+        read.retain(|(a, _, _)| a != address);
+        if read.len() >= KEPT {
+            read.pop_front();
+        }
+        read.push_back((address.to_owned(), stamp, head.clone()));
+    }
+    Some((head, length))
 }
 
 /// The first `count` bytes of an image's file, or the first 4 KB alone when they say what those would of its size and of how it is
@@ -4486,6 +4511,23 @@ mod native_within_tests {
 
     /// On Windows a native path is in Windows' form already: case folded, as the system folds it.
     #[cfg(windows)]
+    #[test]
+    fn a_pictures_head_is_read_again_once_its_file_changed() {
+        let path = std::env::temp_dir().join(format!("lilyframe-head-{}.jpg", std::process::id()));
+        let at = path.to_str().unwrap();
+        let of = |last: u8, more: usize| [&[0xFF, 0xD8, 0xFF, 0xC0, 0, 17][..], &[last; 15], &vec![last; more]].concat();
+        for (last, more) in [(1, 9000), (1, 9000), (2, 9001), (3, 20), (4, 21)] {
+            std::fs::write(&path, of(last, more)).unwrap();
+            for _ in 0..2 {
+                let (head, length) = super::read_image_head(at, 65536).unwrap();
+                assert!(length as usize == 21 + more && head.len() == (21 + more).min(4096) && head.ends_with(&[last]), "{last}");
+                assert_eq!(super::read_image_head(at, 10).unwrap().0, head[..10]);
+            }
+        }
+        std::fs::remove_file(&path).unwrap();
+        assert!(super::read_image_head(at, 65536).is_none());
+    }
+
     #[test]
     fn a_jpegs_first_bytes_are_enough_when_they_say_its_frame() {
         let segment = |marker: u8, body: usize| [&[0xFF, marker][..], &(body as u16 + 2).to_be_bytes(), &vec![0; body]].concat();

@@ -346,10 +346,13 @@ pub fn file_image_size(path: &std::path::Path) -> Option<String> {
 
 fn read_image_size(path: &str, length: u64) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut file = lilyframe_compiler::held::open(path).ok()?;
-    let head = lilyframe_compiler::site::image_head(&mut file, crate::decode::HEAD_BYTES).ok()?;
+    let head = match lilyframe_compiler::site::read_image_head(path, crate::decode::HEAD_BYTES) {
+        Some((head, _)) => head,
+        None => lilyframe_compiler::site::image_head(&mut lilyframe_compiler::held::open(path).ok()?, crate::decode::HEAD_BYTES).ok()?,
+    };
     if crate::decode::format(&head).is_some() {
         let size = crate::decode::size_of_head(&head, length, &mut |at, count| {
+            let mut file = lilyframe_compiler::held::open(path).ok()?;
             let mut part = Vec::new();
             file.seek(SeekFrom::Start(at)).ok()?;
             (&mut file).take(count as u64).read_to_end(&mut part).ok()?;
