@@ -172,3 +172,35 @@ fn child_a_page_without_a_limit() {
     assert_eq!(held, "400");
     assert_eq!(w.eval("String(held[399][4999].k)"), "4999");
 }
+
+/// Makes `mb` MB of garbage that only a collection frees (buffers each in a circle), a little at a time.
+fn litter(w: &World, mb: u32) -> String {
+    w.eval(&format!(
+        "for (let k = 0; k < {mb} * 16; k++) {{ const a = {{ of: new Uint8Array(65536) }}; a.self = a; }} 'littered'"
+    ))
+}
+
+/// A page that holds two thirds of its memory: its garbage is collected before the limit, not refused at it.
+#[test]
+fn a_page_that_holds_much_still_has_its_garbage_collected() {
+    let w = page("");
+    let loaded = in_use(&w);
+    for _ in 0..((46 << 20) - loaded) >> 20 {
+        assert_eq!(hold(&w, 1), "ok");
+    }
+    for _ in 0..8 {
+        assert_eq!(litter(&w, 40), "littered");
+    }
+    assert!(in_use(&w) < 64 << 20);
+}
+
+/// A refusal, garbage being all that is in the way, is the last: the garbage is collected.
+#[test]
+fn what_is_refused_has_the_garbage_collected() {
+    let w = page("");
+    // (More at once than any collection sees coming.)
+    for _ in 0..6 {
+        w.eval("{ const a = { of: new Uint8Array(20 << 20) }; a.self = a; } 'made'");
+    }
+    assert_eq!(hold(&w, 20), "ok", "{} MB in use", in_use(&w) >> 20);
+}
