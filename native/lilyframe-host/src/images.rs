@@ -2761,6 +2761,10 @@ impl ImageStore {
     pub fn wanted_came(&mut self) -> Vec<(String, bool)> {
         let mut out = Vec::new();
         let mut held: u64 = self.decoding.iter().filter(|(_, d)| d.ahead).filter_map(|(a, _)| self.raster_size(a)).map(|(w, h)| u64::from(w) * u64::from(h) * 4).sum();
+        // (A film's picture that shows five photographs weighs 50 MB: as many bytes ahead as are shown now, when that is more than it
+        // was given, or the next picture's were begun once this one was drawn.)
+        let shown: u64 = if self.frames_given { self.shown_boards.iter().map(|(_, b)| b.size()).map(|(w, h)| u64::from(w) * u64::from(h) * 4).sum() } else { 0 };
+        let most = self.ahead_bytes.max(shown.min(4 * self.ahead_bytes));
         let mut still = VecDeque::new();
         while let Some(address) = self.wanted.pop_front() {
             // (On the card already, at whatever size.)
@@ -2787,7 +2791,6 @@ impl ImageStore {
                 continue;
             };
             let bytes = u64::from(w) * u64::from(h) * 4;
-            let most = self.ahead_bytes;
             // (Those asked for and told of, which nothing drew since, give their room: a page that has a hundred photographs
             // decoded before it shows the first waited twenty seconds for the last. Drawn later, one is decoded again.)
             while held > 0 && held + bytes > most {
