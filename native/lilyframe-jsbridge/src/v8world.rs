@@ -72,6 +72,10 @@ pub struct World {
     /// Its third argument's pieces, an array of typed arrays (lilyjs_body): a request's body.
     body: Option<crate::net::Body>,
     in_host: u32,
+    /// The native functions around each of its entries, the innermost last (`InNative::aside`).
+    native_around: Vec<u32>,
+    /// V8 was given the last room there is, for its script to be stopped in (`near_heap_limit`).
+    last_room: bool,
     depth: u32,
     budget: u32,
     /// The stack the host asked its scripts to have (0: DEFAULT_STACK), within what it keeps (`limit_stack`).
@@ -230,13 +234,71 @@ struct WatchState {
     /// deadline does not count (dom/mod.rs, `scripts_now`).
     held: bool,
     put_off: Duration,
+    /// The budget of the entry (ms), for what is told of it.
+    budget: u32,
     /// The world whose memory is checked while a script runs (a world with a limit), and when next.
     memory: Option<usize>,
     next_check: Instant,
+    /// How many native functions `thread` is in (`NATIVE`), while it is armed.
+    native: Option<usize>,
+    /// V8 was told to stop its script, and since when (the processor's time of `thread`): what is left is the last resort.
+    told: Option<Told>,
     /// Asked for, not done yet: V8 runs the interrupts asked for while it runs one before the script goes on or ends, so a
     /// check longer than MEMORY_CHECK had the next one after it, for ever, and the script was never stopped.
     checking: bool,
 }
+
+/// V8 told to stop a script that passed one of its limits.
+#[derive(Clone, Copy)]
+struct Told {
+    /// Its thread's processor time then, put off by what native functions and the host had of it since (`InNative`): V8 stops nothing
+    /// while they work, a layout of a huge page or a large picture drawn, and they come back.
+    at: Duration,
+    /// That time when it was last looked at.
+    seen: Duration,
+    why: crate::Passed,
+    /// It asked for a gigabyte more since: it does not stop.
+    goes_on: bool,
+}
+
+thread_local! {
+    /// How many native functions this thread is in, one under the other, the scripts they call aside: written by it, read by its
+    /// watchdogs.
+    static NATIVE: std::sync::atomic::AtomicU32 = const { std::sync::atomic::AtomicU32::new(0) };
+}
+
+/// A native function a script called, or the host, from its entry to its end (`guarded!`): its time is not the script's.
+pub(crate) struct InNative;
+
+impl InNative {
+    #[inline]
+    pub(crate) fn enter() -> InNative {
+        NATIVE.with(|n| n.store(n.load(Ordering::Relaxed) + 1, Ordering::Relaxed));
+        InNative
+    }
+
+    /// A script begins on this thread, in those it may be under: how many they were, to be put back at its end.
+    fn aside() -> u32 {
+        NATIVE.with(|n| n.swap(0, Ordering::Relaxed))
+    }
+
+    fn back(were: u32) {
+        NATIVE.with(|n| n.store(were, Ordering::Relaxed));
+    }
+}
+
+impl Drop for InNative {
+    fn drop(&mut self) {
+        NATIVE.with(|n| n.store(n.load(Ordering::Relaxed).saturating_sub(1), Ordering::Relaxed));
+    }
+}
+
+/// How long V8 has, of its thread's processor time, to stop a script it was told to stop: it does so within a few milliseconds. Past
+/// it, the script does not look (an endless loop that V8's last optimizer unrolled), and nothing but its process's end stops it.
+const TO_STOP: Duration = Duration::from_secs(2);
+
+/// How often it is looked at meanwhile, for whose its time is.
+const TO_LOOK: Duration = Duration::from_millis(20);
 
 thread_local! {
     /// The watchdogs of the worlds entered on this thread, the innermost last.
@@ -259,7 +321,7 @@ const MEMORY_CHECK: Duration = Duration::from_millis(20);
 
 impl Watchdog {
     fn start(handle: v8::IsolateHandle) -> Arc<Watchdog> {
-        let state = WatchState { armed: false, deadline: None, thread: None, fired: false, quit: false, outer_native: None, held: false, put_off: Duration::ZERO, memory: None, next_check: Instant::now(), checking: false };
+        let state = WatchState { armed: false, deadline: None, thread: None, fired: false, quit: false, outer_native: None, held: false, put_off: Duration::ZERO, budget: 0, native: None, told: None, memory: None, next_check: Instant::now(), checking: false };
         let dog = Arc::new(Watchdog {
             state: Mutex::new(state),
             wake: Condvar::new(),
@@ -278,18 +340,38 @@ impl Watchdog {
                     continue;
                 }
                 let now = Instant::now();
+                // The last resort: its script was told to stop and runs still. (None where the process is not its host's to end.)
+                let had = s.thread.as_ref().and_then(crate::cputime::Thread::time).unwrap_or_default();
+                // SAFETY: of the thread that runs its script, which disarms this, under the lock held here, before it ends.
+                let in_native = s.native.is_some_and(|n| unsafe { &*(n as *const std::sync::atomic::AtomicU32) }.load(Ordering::Relaxed) > 0);
+                if let Some(told) = &mut s.told {
+                    if in_native {
+                        told.at += had.saturating_sub(told.seen);
+                    }
+                    told.seen = had;
+                }
+                if let Some(told) = s.told.filter(|told| told.goes_on || had.saturating_sub(told.at) >= TO_STOP) {
+                    s.told = None;
+                    drop(s);
+                    crate::end_process(told.why);
+                    s = d.state.lock().unwrap();
+                    continue;
+                }
                 // What its script has left of its budget; no less time than that on the wall goes by before it is spent. (One that
                 // has nearly none and is given nothing to run on is not asked about without end.)
                 const LEAST: Duration = Duration::from_millis(4);
-                let had = s.thread.as_ref().and_then(crate::cputime::Thread::time).unwrap_or_default();
                 let left = s.deadline.filter(|_| !s.held).map(|at| (at + s.put_off).saturating_sub(had));
                 if left == Some(Duration::ZERO) {
                     s.deadline = None;
                     s.fired = true;
+                    s.told = s.told.or(Some(Told { at: had, seen: had, why: crate::Passed::Time(s.budget), goes_on: false }));
                     handle.terminate_execution();
                     continue;
                 }
                 let mut wait = left.map(|left| left.max(LEAST));
+                if s.told.is_some() {
+                    wait = Some(wait.map_or(TO_LOOK, |w| w.min(TO_LOOK)));
+                }
                 if let Some(world) = s.memory.filter(|_| !s.checking) {
                     if now >= s.next_check {
                         s.checking = true;
@@ -315,7 +397,9 @@ impl Watchdog {
         s.put_off = crate::dom::put_off();
         s.armed = true;
         s.fired = false;
+        (s.told, s.budget) = (None, budget);
         s.thread = Some(crate::cputime::Thread::current());
+        s.native = Some(NATIVE.with(|n| n as *const std::sync::atomic::AtomicU32 as usize));
         // No later than a world entered around this one on this thread (lilyjs.c's enter does the same; the audit's
         // counter-check of 2026-11-26, a weak point: the innermost world's budget replaced the outer one's).
         let outer = crate::dom::native_deadline();
@@ -345,12 +429,23 @@ impl Watchdog {
         let mut s = self.state.lock().unwrap();
         s.armed = false;
         s.deadline = None;
+        (s.told, s.native) = (None, None);
         crate::dom::set_native_deadline(s.outer_native.take());
         std::mem::take(&mut s.fired)
     }
 
     fn fired(&self) -> bool {
         self.state.lock().unwrap().fired
+    }
+
+    /// Its script, on this thread, passed its memory limit (bytes) and V8 is told to stop it; `goes_on`: it was before.
+    fn told_for_memory(&self, limit: usize, goes_on: bool) {
+        let mut s = self.state.lock().unwrap();
+        if s.armed {
+            let (at, seen) = s.told.map_or_else(|| (crate::cputime::now(), crate::cputime::now()), |told| (told.at, told.seen));
+            s.told = Some(Told { at, seen, why: crate::Passed::Memory(limit), goes_on });
+            self.wake.notify_one();
+        }
     }
 
     /// From any thread: the script running ends, and every one after.
@@ -431,6 +526,7 @@ fn check_memory(w: &mut World) {
     // (garbage first: a script that let go of what it made is not stopped for it)
     isolate.low_memory_notification();
     if family_in_use(isolate, w) > limit {
+        w.watchdog.told_for_memory(limit, false);
         w.out_of_memory = true;
         isolate.terminate_execution();
     }
@@ -475,10 +571,25 @@ unsafe extern "C" fn near_heap_limit(data: *mut c_void, current: usize, _initial
     if for_a_buffer {
         w.heap_raised = true;
     } else {
+        // (Asked again: it has taken the gigabyte it was given to stop in. `out_of_memory` alone does not say so: the world's own
+        // check sets it too.)
+        let again = std::mem::replace(&mut w.last_room, true);
+        w.watchdog.told_for_memory(limit_of(w), again);
         w.out_of_memory = true;
         w.watchdog_handle.terminate_execution();
     }
     current.saturating_add(current.max(1 << 30))
+}
+
+/// V8 is about to end the process: one object asks for more than what is left under its limit (the table of an object with many names,
+/// which doubles), and it does not ask for more room before. Told as the last resort is, where the process is its host's to end; V8
+/// ends it otherwise, as before.
+unsafe extern "C" fn out_of_heap(_location: *const std::ffi::c_char, _details: &v8::OomDetails) {
+    // (The world entered last on this thread: V8 makes nothing outside one.)
+    let world = ARMED.with(|armed| armed.try_borrow().ok().and_then(|armed| armed.last().and_then(|dog| dog.state.try_lock().ok().and_then(|s| s.memory))));
+    // SAFETY: a world that runs its script on this thread.
+    let limit = world.map_or(0, |w| limit_of(unsafe { &*(w as *const World) }));
+    crate::end_process(crate::Passed::Memory(limit));
 }
 
 /// A world without a limit of its own (a page of the browser) comes near V8's, 1.4 GB on a 64-bit computer: Chromium gives
@@ -648,12 +759,14 @@ fn enter(w: &mut World) {
         let stack_size = w.stack_size;
         limit_stack(isolate_of(w), stack_size);
     }
+    w.native_around.push(InNative::aside());
     w.depth += 1;
 }
 
 /// Leaves an entry: (whether the budget or the memory limit stopped it, whether the memory limit did: the entry is
 /// then reported stopped even if its script got to its end before the stop took).
 fn leave(w: &mut World) -> (bool, bool) {
+    InNative::back(w.native_around.pop().unwrap_or(0));
     w.depth -= 1;
     if w.depth > 0 {
         return (w.watchdog.fired(), false);
@@ -2193,6 +2306,7 @@ fn canvas_text_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArgument
 macro_rules! guarded {
     ($f:ident) => {{
         fn called<'s>(scope: &mut v8::PinScope<'s, '_>, args: v8::FunctionCallbackArguments<'s>, rv: v8::ReturnValue<'s, v8::Value>) {
+            let _native = $crate::v8world::InNative::enter();
             if $crate::panics::caught(stringify!($f), || $f(scope, args, rv)).is_none() {
                 $crate::v8world::throw_error(scope, $crate::panics::MESSAGE);
             }
@@ -3719,6 +3833,7 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
     }
     let mut isolate = v8::Isolate::new(params);
     isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
+    isolate.set_oom_error_handler(out_of_heap);
     isolate.add_gc_epilogue_callback(marked, std::ptr::null_mut(), v8::GCType::kGCTypeMarkSweepCompact);
     isolate.set_host_initialize_import_meta_object_callback(import_meta);
     isolate.set_host_import_module_dynamically_callback(dynamic_import);
@@ -3752,6 +3867,8 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
         result_bytes: None,
         body: None,
         in_host: 0,
+        native_around: Vec::new(),
+        last_room: false,
         depth: 0,
         budget: 0,
         stack_size,

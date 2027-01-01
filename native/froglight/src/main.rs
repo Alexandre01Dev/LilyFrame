@@ -2081,6 +2081,7 @@ fn open_photographs(files: &[String]) -> i32 {
 fn froglight_main() {
     #[cfg(target_os = "macos")]
     space_efficient_malloc();
+    let _ = STOPPED_PAGE.set(lilyframe_host::last_resort::stopped_before());
     #[cfg(target_os = "macos")]
     mac_text::speak_the_users_language();
     media::start();
@@ -2480,6 +2481,16 @@ fn end_pointer_lock(world: &mut World, scripts: &mut PageScripts, view: &mut lil
 /// same again) opens in its place, FrogLight started again on it with the same arguments; a web address opens in the
 /// system's browser. (In the same process later: the page and its scripts replaced in the window.)
 fn navigate(url: &str, site_root: Option<&str>, leave: impl FnOnce()) {
+    // (From the page that says that the application's was ended, whose one link asks for that one.)
+    if stopped_page().is_some() {
+        match start_over().spawn() {
+            Ok(_) => {
+                drop(StoppedFolder);
+                std::process::exit(0)
+            }
+            Err(e) => return eprintln!("navigate: FrogLight could not be started again: {e}"),
+        }
+    }
     let Some(page) = page_of_site(url, site_root, "navigate") else { return };
     eprintln!("navigate: {page}");
     leave();
@@ -2500,6 +2511,101 @@ fn navigate(url: &str, site_root: Option<&str>, leave: impl FnOnce()) {
         }
         Err(e) => eprintln!("navigate: FrogLight could not be started again: {e}"),
     }
+}
+
+/// What happened to the page this process takes the place of (lilyframe-host's last_resort.rs), read once as it starts.
+static STOPPED_PAGE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+fn stopped_page() -> Option<&'static str> {
+    STOPPED_PAGE.get()?.as_deref()
+}
+
+/// This same program with the same arguments.
+fn start_over() -> std::process::Command {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap_or_else(|_| "froglight".into()));
+    command.args(process_args().into_iter().skip(1));
+    command
+}
+
+/// The window of a page that was ended, its process with it: opened again on a page that says what happened. (Called on a thread of
+/// the bridge's, just before the end.)
+fn open_stopped(what: &str) {
+    let mut command = start_over();
+    lilyframe_host::last_resort::told(&mut command, what);
+    if let Err(e) = command.spawn() {
+        eprintln!("froglight: no window to say so in: {e}");
+    }
+    // (What this one started ends with it; no longer than a second, whatever it does: the old window stays beside the new one meanwhile.)
+    let (said, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        lilyframe_host::froglet::unbound::stop_all();
+        let _ = said.send(());
+    });
+    let _ = heard.recv_timeout(std::time::Duration::from_secs(1));
+}
+
+/// The folder of the page such a window shows, while it is open.
+static STOPPED_FOLDER: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+struct StoppedFolder;
+
+impl StoppedFolder {
+    /// Made for it, the user's alone: a name that is taken is somebody else's, whatever is there.
+    fn make() -> std::io::Result<&'static std::path::Path> {
+        Self::forget_those_of_the_dead();
+        let mut made = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut made, 0o700);
+        for n in 0..100 {
+            let folder = std::env::temp_dir().join(format!("froglight-stopped-{}-{n}", std::process::id()));
+            match made.create(&folder) {
+                Ok(()) => return Ok(STOPPED_FOLDER.get_or_init(|| folder)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::ErrorKind::AlreadyExists.into())
+    }
+
+    /// What processes that did not end by themselves left.
+    fn forget_those_of_the_dead() {
+        for folder in std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten() {
+            let name = folder.file_name();
+            let Some(pid) = name.to_str().and_then(|n| n.strip_prefix("froglight-stopped-")).and_then(|n| n.split('-').next()).and_then(|n| n.parse::<u32>().ok()) else { continue };
+            #[cfg(unix)]
+            // SAFETY: no signal is sent: whether the process is there is asked.
+            let gone = unsafe { libc::kill(pid as i32, 0) } != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+            #[cfg(not(unix))]
+            let gone = pid == std::process::id();
+            // (A folder of this user's and no link: the temporary folder is everybody's on some systems.)
+            let Ok(there) = std::fs::symlink_metadata(folder.path()) else { continue };
+            #[cfg(unix)]
+            // SAFETY: a question with no argument.
+            let mine = std::os::unix::fs::MetadataExt::uid(&there) == unsafe { libc::geteuid() };
+            #[cfg(not(unix))]
+            let mine = true;
+            if gone && mine && there.is_dir() {
+                let _ = std::fs::remove_dir_all(folder.path());
+            }
+        }
+    }
+}
+
+impl Drop for StoppedFolder {
+    fn drop(&mut self) {
+        if let Some(folder) = STOPPED_FOLDER.get() {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+}
+
+/// Such a window: the same one, on a folder of one page that says what happened, with nothing of the application.
+fn on_stopped_page(args: &mut Args, what: &str) -> Result<StoppedFolder, String> {
+    let no_page = |e: std::io::Error| format!("no page to say that the application's was stopped ({what}): {e}");
+    let folder = StoppedFolder::make().map_err(no_page)?;
+    std::fs::write(folder.join("index.html"), lilyframe_host::last_resort::page(what)).map_err(no_page)?;
+    (args.site, args.page, args.keep_compiled) = (Some(folder.to_string_lossy().into_owned()), "index.html".into(), None);
+    Ok(StoppedFolder)
 }
 
 /// The page asked for another window on a page of its site (`window.open` on the user's gesture, VS Code's New Window):
@@ -3065,6 +3171,7 @@ fn a_window_the_engine_could_not_make_is_none() {
 
 fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> Result<(), String> {
     let started = Instant::now();
+    let _stopped = stopped_page().map(|what| on_stopped_page(&mut args, what)).transpose()?;
     let (application, early_engine) = if args.site.is_none() && args.bundle.is_some() {
         let open = || aot::Application::open(std::path::Path::new(bundle), args.grant.froglet_native);
         #[cfg(target_os = "macos")]
@@ -3153,6 +3260,13 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         && args.bench.is_none() && !args.self_test
     {
         lilyframe_host::failed::keep_going();
+    }
+    // A script that nothing stops ends this process, its page's own (lilyframe-host's last_resort.rs): its window opened again by
+    // itself where nobody holds it, its end told to who started it otherwise.
+    {
+        let held = args.electron.is_some() || args.view_out.is_some() || args.capture.is_some() || args.capture_steps.is_some() || args.watch_capture.is_some()
+            || args.test.is_some() || args.test_serve || args.bench.is_some() || args.self_test;
+        lilyframe_host::last_resort::mine(if args.view_out.is_some() { "" } else { &args.page }, (!held).then_some(open_stopped));
     }
     // Another thread's news (a worker's, a plugin's, the Electron main process's) wakes the loop: here, its thread.
     crate::js::set_post_empty_event(e.optional.window_post_empty_event);
