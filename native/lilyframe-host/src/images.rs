@@ -939,7 +939,7 @@ static DECODING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize
 pub const WORKER_PIXELS: u64 = 65536;
 
 /// How long the large gradients that change at each frame may take of it, all together (`ImageStore::gradients_at_once`).
-const AT_ONCE: std::time::Duration = std::time::Duration::from_millis(3);
+const GRADIENTS_TIME: std::time::Duration = std::time::Duration::from_millis(3);
 
 /// The most bands of large gradients made at once, each on a worker of its own.
 const BANDS_AT_ONCE: usize = 4;
@@ -2613,7 +2613,7 @@ impl ImageStore {
     /// is said to be over, and no worker does. None: it makes them all so, as large as they are (`waited_for`).
     pub fn gradients_at_once(&mut self, on: bool) -> Option<u64> {
         self.at_once = on;
-        (!self.waited_for).then(|| (AT_ONCE.as_nanos() as f64 / self.pixel_takes) as u64)
+        (!self.waited_for).then(|| (GRADIENTS_TIME.as_nanos() as f64 / self.pixel_takes) as u64)
     }
 
     /// Whether a gradient's raster at this size may be made: at once when no other size of the gradient is there to
