@@ -1,1 +1,2 @@
-# What native/check-speed.sh allows, in millions of instructions: 30 % above the build that was chosen (to be measured on it).
+# What native/check-speed.sh allows: a name, millions of instructions, millions of cycles, each 30 % above the build that was chosen,
+# on an M1 Pro (to be measured on that build: sh native/check-speed.sh <froglight> --say).
