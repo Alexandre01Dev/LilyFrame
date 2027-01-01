@@ -2901,6 +2901,8 @@ pub struct Running {
     /// before then.
     pictures_told: u64,
     pictures_tell_next: Instant,
+    /// The page's console was told that it shows more pictures at once than it may (`tell_refused_pictures`).
+    refusal_said: bool,
     /// Records the page could not take without the compiler (structure, restyling attributes, style sheets).
     pub needs_compile: u32,
     pub texts_in_place: u32,
@@ -3173,6 +3175,7 @@ impl Scripts {
             seen_news: std::cell::Cell::new(0),
             pictures_told: 0,
             pictures_tell_next: Instant::now(),
+            refusal_said: false,
             needs_compile: 0,
             texts_in_place: 0,
             structures_in_place: 0,
@@ -3531,6 +3534,7 @@ impl Running {
         self.report_frame_step(world, view);
         self.report_scroll(world, view);
         self.tell_near_images(world, view);
+        self.tell_refused_pictures(world, view);
         self.tell_pictures_come(world, view);
         self.report_layout(world, view);
         self.pass_focus(world, view);
@@ -3644,6 +3648,31 @@ impl Running {
         let ids: Vec<String> = self.live.iter().flat_map(|l| near.iter().filter_map(|&e| l.js_id(e))).map(|id| id.to_string()).collect();
         if !ids.is_empty() {
             self.call(world, view, "__lily_images_near", &format!("[{}]", ids.join(",")));
+        }
+    }
+
+    /// The pictures refused because the page shows more at once than its textures may hold: said once in its console, and to each image by
+    /// its `error` event. (Nothing said so: the page went on, its picture blank.)
+    fn tell_refused_pictures(&mut self, world: &mut dyn JsWorld, view: &mut View) {
+        if view.lazy.refused.is_empty() {
+            return;
+        }
+        let refused = std::mem::take(&mut view.lazy.refused);
+        if !std::mem::replace(&mut self.refusal_said, true) {
+            let name = crate::images::traced(&refused[0].1);
+            let text = format!(
+                "{name} is not shown: the pictures this page shows at once hold more than {} million pixels. It is shown once others are gone.",
+                crate::images::PAGE_TEXTURE_PIXELS / 1_000_000
+            );
+            eprintln!("console.warn: {text}");
+            self.data.borrow_mut().messages.push(("warn".to_owned(), text));
+        }
+        let ids: Vec<String> = {
+            let data = self.data.borrow();
+            refused.iter().filter_map(|(n, _)| data.node_element.get(&(*n)?)).map(|id| id.to_string()).collect()
+        };
+        if !ids.is_empty() {
+            self.call(world, view, "__lily_pictures_refused", &format!("[{}]", ids.join(",")));
         }
     }
 

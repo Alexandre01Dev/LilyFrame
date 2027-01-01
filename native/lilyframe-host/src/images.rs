@@ -672,6 +672,10 @@ pub struct ImageStore {
     decoding: AddressMap<Decoding>,
     queued: AddressSet,
     refused: AddressSet,
+    /// Those decoded once and not shown, for want of room among what the page shows at once: decoded again once there is
+    /// (`make_room`). And those of them its page is to be told of (`take_refused`).
+    no_room: AddressMap<NoRoom>,
+    refused_now: AddressSet,
     /// Upload refused by the host: retry once, then wait for a smaller texture footprint.
     upload_failures: AddressMap<Option<usize>>,
     /// The page's budgets (the audit of site-images, E1): the pixels its raster images' textures hold, and all those
@@ -835,7 +839,9 @@ impl Decoding {
 }
 
 /// The bytes of pictures asked for ahead and not drawn yet that a page may have at once: the next ones wait their turn.
-pub const AHEAD_BYTES: u64 = 256 << 20;
+pub const AHEAD_BYTES: u64 = 64 << 20;
+/// The same for a page whose frames are given one by one: a film's next seconds.
+pub const AHEAD_BYTES_GIVEN: u64 = 256 << 20;
 /// How long a picture asked for ahead is kept while nothing draws it.
 const UNDRAWN: std::time::Duration = std::time::Duration::from_secs(20);
 
@@ -853,14 +859,16 @@ struct Decoded {
 /// The most pixels the textures of a page's raster images may hold together (256 MB of RGBA): past it, those off screen
 /// give their place, and an image is not shown when none is. (A bundle's images are its writer's: not counted.)
 pub const PAGE_TEXTURE_PIXELS: u64 = 1 << 26;
-/// The most pixels decoded for a page in all (each image as often as it is decoded: a rounded variant, another size):
-/// a page cannot keep the workers decoding for ever.
-pub const PAGE_DECODED_PIXELS: u64 = 1 << 32;
 /// The raster images decoded at once: the others wait (each may hold `decode::MAX_PIXELS` of RGBA while it is decoded,
-/// and the system's codec as much again).
+/// and the system's codec as much again). With what the textures hold, it is all that bounds a page's pictures: nothing counts
+/// them over its life. (A page had so many pixels to decode in all: a camera, a map, a film drawn picture by picture was still
+/// for good once they were spent, after 2,071 pictures of 1080 by 1920, and nothing said so.)
 pub const DECODES_AT_ONCE: usize = 2;
 /// The same, as it is now: more when the page's frames are given one by one, each waiting for its pictures.
 static AT_ONCE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(DECODES_AT_ONCE);
+/// The pixels of the decodes running together, and how many there may be when there are more than `DECODES_AT_ONCE` of them.
+static DECODING_PIXELS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+const PIXELS_AT_ONCE: u64 = 1 << 25;
 /// How many decodes have ended, for whoever waits for one.
 static ENDED: (Mutex<u64>, std::sync::Condvar) = (Mutex::new(0), std::sync::Condvar::new());
 
@@ -918,6 +926,18 @@ const GIVEN_UP: u64 = u64::MAX;
 /// turned back, or gone by before it was ready, is asked for by no frame, and its pixels were kept as long as the page.
 /// (Looked at as another is begun: what is held is what was begun in that many frames.)
 const UNASKED: u64 = 12;
+
+/// How many frames a picture finds no room before its page is told that it is not shown: those of the last frame keep their place
+/// until the next, and it is often theirs that it takes.
+const REFUSED_AFTER: u64 = 12;
+
+/// A picture that waits for room among the page's textures.
+struct NoRoom {
+    pixels: u64,
+    /// The first frame it found none, and whether its page was told.
+    since: u64,
+    told: bool,
+}
 
 /// How many frames before this one a texture made ready ahead counts as drawn: before those of the last frame, which are
 /// seen, for it gives its place to them; after those scrolled past, which give theirs first.
@@ -1020,6 +1040,8 @@ impl ImageStore {
             decoding: AddressMap::default(),
             queued: AddressSet::default(),
             refused: AddressSet::default(),
+            no_room: AddressMap::default(),
+            refused_now: AddressSet::default(),
             upload_failures: AddressMap::default(),
             raster_texture_pixels: 0,
             most_raster_pixels: PAGE_TEXTURE_PIXELS,
@@ -1149,12 +1171,8 @@ impl ImageStore {
 
     /// The textures of raster images not drawn since the frame `since` began, the one drawn longest ago first, until `max`
     /// bytes. Such an image is decoded again when it is drawn again, on a worker (nothing is shown of it meanwhile), so
-    /// only those whose file is still to be read go, and none once a page has spent half its decodes. An animated one
-    /// keeps its own.
+    /// only those whose file is still to be read go. An animated one keeps its own.
     fn release_rasters(&mut self, max: u64, since: u64) -> (Vec<u32>, u64) {
-        if !self.frames_given && self.raster_decoded_pixels > PAGE_DECODED_PIXELS / 2 {
-            return (Vec::new(), 0);
-        }
         let mut undrawn: Vec<(u64, String, u32)> = self
             .variants
             .iter()
@@ -1186,12 +1204,8 @@ impl ImageStore {
     }
 
     /// Whether a picture not seen yet may be decoded: beside those that are, and those on their way, in what the page's
-    /// textures may hold once the ones scrolled past have given their place; and while the page may still decode again
-    /// what it lets go.
+    /// textures may hold once the ones scrolled past have given their place.
     fn room_ahead(&mut self, pixels: u64) -> bool {
-        if !self.frames_given && self.raster_decoded_pixels > PAGE_DECODED_PIXELS / 2 {
-            return false;
-        }
         let coming: u64 = self.decoding.keys().filter_map(|k| self.raster_size(k)).map(|(w, h)| u64::from(w) * u64::from(h)).sum();
         let over = (self.raster_texture_pixels + coming + pixels).saturating_sub(self.most_raster_pixels);
         if over > 0 {
@@ -1199,6 +1213,24 @@ impl ImageStore {
             self.dropped.extend(gone);
         }
         self.raster_texture_pixels + coming + pixels <= self.most_raster_pixels
+    }
+
+    /// Whether a picture of so many pixels finds its place among the page's textures: past what they may hold together, those off
+    /// screen go first. (Not one the last frame drew: this one may draw it yet.)
+    fn make_room(&mut self, pixels: u64) -> bool {
+        let over = (self.raster_texture_pixels + pixels).saturating_sub(self.most_raster_pixels);
+        if over > 0 {
+            // (One not seen yet takes the place of those scrolled past alone.)
+            let since = if self.ahead { AHEAD_DRAWN + 1 } else { 1 };
+            let (gone, _) = self.release_rasters(over * 4, self.frame.saturating_sub(since));
+            self.dropped.extend(gone);
+        }
+        self.raster_texture_pixels + pixels <= self.most_raster_pixels
+    }
+
+    /// Whether the image under `key` is refused, having found no room for `REFUSED_AFTER` frames: said once, for its page to be told.
+    pub fn take_refused(&mut self, key: &str) -> bool {
+        !self.refused_now.is_empty() && self.refused_now.remove(split_copies(key.strip_suffix("|mask").unwrap_or(key)).0)
     }
 
     /// Whether a raster image's file can still be read.
@@ -1600,6 +1632,8 @@ impl ImageStore {
         self.decoding.clear();
         self.queued.clear();
         self.refused.clear();
+        self.no_room.clear();
+        self.refused_now.clear();
         self.upload_failures.clear();
     }
 
@@ -1722,8 +1756,7 @@ impl ImageStore {
 
     /// A raster image's pixels once a worker has decoded them: None while it has not (`pending` says so: the view
     /// draws it at a later frame), and for good when it cannot be (`refused`). The paint's thread reads and decodes
-    /// nothing: at most `DECODES_AT_ONCE` workers do, each image within `decode::MAX_TIME`, the page within
-    /// `PAGE_DECODED_PIXELS`. With the size they were made for: another than `shrunk` when nothing asks for that one any more.
+    /// nothing: at most `DECODES_AT_ONCE` workers do, each image within `decode::MAX_TIME`. With the size they were made for: another than `shrunk` when nothing asks for that one any more.
     fn raster_pixels(&mut self, address: &str, shrunk: Option<(u32, u32)>) -> Option<(Decoded, Option<(u32, u32)>)> {
         use std::sync::atomic::Ordering;
         if self.refused.contains(address) {
@@ -1752,22 +1785,31 @@ impl ImageStore {
             }
             return decoded.map(|d| (d, at));
         }
+        // (Decoded before, and there was no room to show it: not again until there is.)
+        if let Some(pixels) = self.no_room.get(address).map(|w| w.pixels) {
+            if !self.make_room(pixels) {
+                let frame = self.frame;
+                if let Some(w) = self.no_room.get_mut(address).filter(|w| !w.told && w.since + REFUSED_AFTER <= frame) {
+                    w.told = true;
+                    self.refused_now.insert(address.to_owned());
+                }
+                return None;
+            }
+            self.no_room.remove(address);
+        }
         let Some((width, height)) = self.raster_size(address) else {
             self.refused.insert(address.to_owned());
             return None;
         };
         let pixels = u64::from(width) * u64::from(height);
-        if !self.frames_given && self.raster_decoded_pixels.saturating_add(pixels) > PAGE_DECODED_PIXELS {
-            trace_image!("budget", address, "{}: refused, the page decoded {} pixels already", traced(address), self.raster_decoded_pixels);
-            self.queued.remove(address);
-            self.refused.insert(address.to_owned());
-            return None;
-        }
         let frame = self.frame;
         self.decoding.retain(|_, d| if d.ahead { d.since.elapsed() < UNDRAWN } else { d.asked + UNASKED >= frame });
         // A worker's place, taken here and given back by the worker when it ends.
+        // (Several large ones together are bounded by their pixels too: each holds them all while it is decoded, and the codec as
+        // much again.)
         let most = AT_ONCE.load(Ordering::Relaxed);
-        let taken = DECODING.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < most).then_some(n + 1)).is_ok();
+        let taken = (DECODING.load(Ordering::SeqCst) < DECODES_AT_ONCE || DECODING_PIXELS.load(Ordering::SeqCst) + pixels <= PIXELS_AT_ONCE)
+            && DECODING.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < most).then_some(n + 1)).is_ok();
         if !taken && self.ahead {
             // (Asked for again by the next frame that still comes to it: nothing waits for it.)
             return None;
@@ -1786,14 +1828,16 @@ impl ImageStore {
         let site = self.site.clone();
         let in_file = as_in_file(address).1;
         let (send, receive) = std::sync::mpsc::sync_channel(1);
+        DECODING_PIXELS.fetch_add(pixels, Ordering::SeqCst);
         let worker = std::thread::Builder::new().name("lilyframe-image".into()).spawn(move || {
-            struct Place;
+            struct Place(u64);
             impl Drop for Place {
                 fn drop(&mut self) {
                     DECODING.fetch_sub(1, Ordering::SeqCst);
+                    DECODING_PIXELS.fetch_sub(self.0, Ordering::SeqCst);
                 }
             }
-            let _place = Place;
+            let _place = Place(pixels);
             let bytes = from.as_deref().and_then(web_image_bytes).or_else(|| {
                 let still = |a: &String| {
                     a.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:"))
@@ -1836,6 +1880,7 @@ impl ImageStore {
         });
         if worker.is_err() {
             DECODING.fetch_sub(1, Ordering::SeqCst);
+            DECODING_PIXELS.fetch_sub(pixels, Ordering::SeqCst);
             self.refused.insert(address.to_owned());
             return None;
         }
@@ -2193,22 +2238,14 @@ impl ImageStore {
             }
         }
         let pixels = u64::from(tw) * u64::from(th);
-        // Past what they may hold together, those off screen go first. (Not one the last frame drew: this one may draw it
-        // yet.)
-        let over = (self.raster_texture_pixels + pixels).saturating_sub(self.most_raster_pixels);
-        if over > 0 {
-            // (One not seen yet takes the place of those scrolled past alone.)
-            let since = if self.ahead { AHEAD_DRAWN + 1 } else { 1 };
-            let (gone, _) = self.release_rasters(over * 4, self.frame.saturating_sub(since));
-            self.dropped.extend(gone);
-        }
-        if self.raster_texture_pixels + pixels > self.most_raster_pixels {
+        if !self.make_room(pixels) {
             if self.ahead {
                 // (Not refused: it is asked for again as it comes into view.)
                 return None;
             }
             trace_image!("textures", key, "{}: refused, the page's textures hold {} pixels, all on screen or not to be read again", traced(key), self.raster_texture_pixels);
-            self.refused.insert(key.to_owned());
+            self.no_room.insert(key.to_owned(), NoRoom { pixels, since: frame, told: false });
+            self.asked.remove(&cache_key);
             return None;
         }
         if let Some((bw, bh, r)) = rounded {
@@ -2528,6 +2565,8 @@ impl ImageStore {
             || self.settling.contains_key(key)
             || self.decoding.contains_key(key)
             || self.queued.contains(key)
+            // (It may be shown as soon as the next frame: the page is drawn again until it is, or is told that it is not.)
+            || self.no_room.get(key).is_some_and(|w| !w.told)
             // (Another size of the gradient on its worker: this one is made after it.)
             || (!self.rendering.is_empty()
                 && lilyframe_compiler::gradient::is_gradient(key)
@@ -2558,7 +2597,7 @@ impl ImageStore {
         !self.wanted.is_empty()
     }
 
-    /// The pictures asked for ahead begun, as far as there is room for them (`AHEAD_BYTES`) and a worker; those that came since
+    /// The pictures asked for ahead begun, as far as there is room for them (`AHEAD_BYTES`, `AHEAD_BYTES_GIVEN`) and a worker; those that came since
     /// the last time, true when they can be drawn without waiting.
     pub fn wanted_came(&mut self) -> Vec<(String, bool)> {
         let mut out = Vec::new();
@@ -2585,7 +2624,7 @@ impl ImageStore {
                 continue;
             };
             let bytes = u64::from(w) * u64::from(h) * 4;
-            if held == 0 || held + bytes <= AHEAD_BYTES {
+            if held == 0 || held + bytes <= if self.frames_given { AHEAD_BYTES_GIVEN } else { AHEAD_BYTES } {
                 let was = std::mem::replace(&mut self.ahead, true);
                 let _ = self.raster_pixels(&address, None);
                 self.ahead = was;
@@ -3341,6 +3380,48 @@ mod tests {
                 assert_eq!(drawn, Some((w, h, want)), "{key} at {w} by {h}");
             }
         }
+    }
+
+    /// A film drawn picture by picture: each is decoded as it is asked for, its place taken from those before, however many there were; the
+    /// one there is no room for is refused once, and shown when there is.
+    #[test]
+    fn pictures_follow_one_another_for_as_long_as_the_page_goes_on() {
+        use std::time::Duration;
+        if !cfg!(any(windows, target_os = "macos")) {
+            return;
+        }
+        const PICTURE: &str = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAYAAAC09K7GAAAAHklEQVR42mPgEpFjAOL/QNwAYjNABeAYRBgjCfwHAIpOBYIVCXrhAAAAAElFTkSuQmCC";
+        let mut store = super::ImageStore::new(std::collections::HashMap::new());
+        store.set_site(std::env::temp_dir().to_str().map(str::to_string));
+        // (Three of them at once; and as if a day of them had gone by.)
+        (store.most_raster_pixels, store.raster_decoded_pixels) = (3 * 12, 1 << 50);
+        let mut made = 0;
+        let shown = |store: &mut super::ImageStore, made: &mut u32, addresses: &[String], frames: u32| {
+            (0..frames).any(|_| {
+                store.begin_frame();
+                let there = addresses.iter().filter(|a| store.image(a, None, (4.0, 3.0), &mut |_, _, _, _| { *made += 1; *made }).is_some()).count();
+                store.take_dropped();
+                std::thread::sleep(Duration::from_millis(1));
+                there == addresses.len()
+            })
+        };
+        let picture = |n: u32| format!("data:image/png;picture={n};base64,{PICTURE}");
+        for n in 0..60 {
+            assert!(shown(&mut store, &mut made, &[picture(n)], 5000), "picture {n}");
+            assert!(store.raster_texture_pixels <= 3 * 12);
+        }
+        assert_eq!(made, 60);
+        // Four at once: three are shown, the fourth is refused, which is said once.
+        let four: Vec<String> = (100..104).map(picture).collect();
+        assert!(!shown(&mut store, &mut made, &four, 300));
+        let refused: Vec<bool> = four.iter().map(|a| store.take_refused(a)).collect();
+        assert_eq!(refused.iter().filter(|&&r| r).count(), 1, "{refused:?}");
+        let (decoded, last) = (store.raster_decoded_pixels, refused.iter().position(|&r| r).unwrap());
+        assert!(!shown(&mut store, &mut made, &four, 50) && !four.iter().any(|a| store.take_refused(a)));
+        assert_eq!(store.raster_decoded_pixels, decoded, "not decoded again for nothing");
+        // One of the others is shown no more.
+        let three: Vec<String> = (0..4).filter(|&i| i != (last + 1) % 4).map(|i| four[i].clone()).collect();
+        assert!(shown(&mut store, &mut made, &three, 5000), "its turn");
     }
 
     #[test]

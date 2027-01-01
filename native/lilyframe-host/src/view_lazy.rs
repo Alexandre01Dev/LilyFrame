@@ -166,6 +166,8 @@ pub(crate) struct LazyPictures {
     found: Vec<ElementId>,
     /// The images asked for that the page's scripts have not been told of (`Scripts::frame`).
     pub near: Vec<ElementId>,
+    /// The pictures refused for want of room that they have not been told of: the node of an image, None for a background; its address.
+    pub refused: Vec<(Option<usize>, String)>,
     /// How much was looked at, over the page's life.
     pub steps: u64,
 }

@@ -291,6 +291,10 @@ impl Host for Drawer {
         self.images.pending(key)
     }
 
+    fn image_refused(&mut self, key: &str) -> bool {
+        self.images.take_refused(key)
+    }
+
     fn image_stays(&self) -> Option<u64> {
         self.images.stays()
     }

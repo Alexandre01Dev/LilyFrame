@@ -3508,6 +3508,10 @@
     __lily_images_near(text) {
       for (const h of JSON.parse(text)) { const id = N.byHostId(+h); if (id) imageNear(id); }
     },
+    // Pictures not shown for want of room, the page showing too much at once (the host ids of their images): each hears `error`.
+    __lily_pictures_refused(text) {
+      for (const h of JSON.parse(text)) { const id = N.byHostId(+h); if (id) queueTask(() => fireLoadOrError(id, 'error')); }
+    },
     // Pictures of the web came (what `image.coming` was asked for each, tabs between them): the images that wait for them
     // ask again, in a task.
     // The pictures asked for ahead (`image.decode`) that the host can draw now, or cannot have.
