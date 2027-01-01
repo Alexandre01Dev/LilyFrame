@@ -61,6 +61,8 @@ const CONTENT: u8 = 1 << 2;
 const KNOWN_HEIGHT: u8 = 1 << 3;
 /// [`MEASURED`] among an intrinsic size's flags.
 const MEASURED_SIZE: u8 = 1 << 7;
+/// In a key's `present`, after its sizes' bits (seven at most): what its box's percentages are of is beside the last of them (`beside`).
+const BASED: u8 = 1 << 7;
 /// The `known_height` of a content size measured with the box's own height indefinite for its children's percentages,
 /// whatever its style says (NaN: no inner height; its own key).
 const OWN_HEIGHT_INDEFINITE: Option<f64> = Some(f64::NAN);
@@ -1802,6 +1804,12 @@ fn key<const N: usize>(values: [Option<f64>; N]) -> ([u64; N], u8) {
     (bits, present)
 }
 
+/// A size's bits in a key and, beside them, another's: each in its half. (Two lengths of less than 20 bits never meet, and others one
+/// time in 2^64.)
+fn beside(bits: u64, other: Option<f64>) -> u64 {
+    bits.rotate_left(32) ^ other.map_or(u64::MAX, |other| if other == 0.0 { 0 } else { other.to_bits() })
+}
+
 /// A size-contained axis's content size (CSS Contain 2 §3.2): its `contain-intrinsic-size` there, else 0; `None` for
 /// an axis not contained.
 fn contained(style: &Style, row: bool) -> Option<f64> {
@@ -1971,6 +1979,8 @@ pub(crate) fn test_twice() -> bool {
 #[cfg(test)]
 thread_local! {
     pub(crate) static TWICE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How many layouts were found, and not taken from those kept.
+    pub(crate) static FOUND: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 struct Pass<'s, 'w, 'm, S: LayoutSource> {
@@ -3206,7 +3216,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let limit_height = limit_height.filter(|_| forced_height.is_none());
         // The containing block's size only resolves the box's own percentages (its children see the box's inner
         // size): a box without them has the same layout in every containing block, and one cache entry for all.
-        let (bits, present, based) = self.layout_key(
+        let (bits, present) = self.layout_key(
             node,
             (cb_width, cb_height),
             (forced_width, forced_height),
@@ -3268,7 +3278,6 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // So does a cell whose scrolled children ask nothing.
         let around = around
             || self.restricted == node
-            || based
             // (Margins below zero above a block move its first line into the room over its content.)
             || (self.annotated
                 && matches!(self.shared, Some((shared, _, Some(above))) if shared == node && above.margins.resolve() < 0.0))
@@ -3543,8 +3552,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         })
     }
 
-    /// A layout's cache key from its box's style: the sizes that change it, and whether the box is an orthogonal root
-    /// whose percentage margins and padding read a basis the key does not hold. Out of `compute`'s frame, which every
+    /// A layout's cache key from its box's style: the sizes that change it, and, beside the last one, what the percentages of an orthogonal
+    /// root's margins and padding are of (`based`). Out of `compute`'s frame, which every
     /// tree level holds (a style is 560 bytes).
     #[inline(never)]
     fn layout_key(
@@ -3553,13 +3562,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         (cb_width, cb_height): (Option<f64>, Option<f64>),
         (forced_width, forced_height): (Option<f64>, Option<f64>),
         (limit_width, limit_height): (Option<f64>, Option<f64>),
-    ) -> ([u64; 7], u8, bool) {
+    ) -> ([u64; 7], u8) {
         let style = self.style(node);
         // The width spanners below take (`span_width`), when the box lets them through: its layout holds them (the
         // pre-audit of the nested spanners, S1: a container widened from 300 to 404 with columns still 92 wide left a
         // spanner 300 wide, its block's layout taken from the cache).
         let span_width = self.span_width.filter(|_| self.carries_spanners(node, &style));
-        let (bits, present) = key([
+        let (mut bits, mut present) = key([
             cb_width.filter(|_| percent_of_width(&style) || reads_room(&style, true)),
             // (The html element that fills its room fills its containing block's height.)
             cb_height.filter(|_| {
@@ -3571,18 +3580,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             limit_height,
             span_width,
         ]);
-        let based = self.basis.is_some_and(|(root, _)| root == node)
-            && (style
-                .margin
-                .lengths()
-                .into_iter()
-                .any(|length| length.has_percent())
-                || style
-                    .padding
-                    .lengths()
-                    .into_iter()
-                    .any(|length| length.has_percent()));
-        (bits, present, based)
+        // (Such a box was of no key, and laid out again each time it was asked for, with all it holds.)
+        if let Some(basis) = self.based(node, &style) {
+            bits[6] = beside(bits[6], basis);
+            present |= BASED;
+        }
+        (bits, present)
+    }
+
+    /// What the margins and the padding in percent of `node` are of when it is the orthogonal box being laid out or measured
+    /// (`Pass::basis`), a size that is none of a key's; None for any other box, and for one without such percentages.
+    fn based(&self, node: u32, style: &Style) -> Option<Option<f64>> {
+        let percent = |lengths: &EdgeLengths| lengths.lengths().into_iter().any(|length| length.has_percent());
+        let (_, basis) = self.basis.filter(|&(root, _)| root == node)?;
+        (percent(&style.margin) || percent(&style.padding)).then_some(basis)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3603,6 +3614,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         #[cfg(test)]
         {
             self.ws.laid_out += 1;
+            FOUND.set(FOUND.get() + 1);
         }
         let mut style = self.style(node);
         if style.display == Display::None {
