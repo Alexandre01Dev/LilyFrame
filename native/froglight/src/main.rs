@@ -4163,6 +4163,11 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     host.images.set_root(view.frame_site.as_ref().map(|s| s.root.as_str()));
     // A capture runs transitions and animations on a clock of its own, a 60th of a second a frame (as LilyFrameDesktop).
     view.motion_virtual_clock = capture.is_some() || giving;
+    // A film's stands at 0 while its page loads, however long that takes: its first frame is the page as it opens, and frame n the
+    // page n frames later, by its animations and by what its scripts read.
+    if giving {
+        view.lead_clock(0.0);
+    }
     // The iframes' pages run their scripts each in a world of the JS bridge, when it is there (as the page's own), with
     // nothing granted: an iframe inherits no capability from its page (C3, audit 2026-11-25), but the memory the page's
     // scripts were granted (`frame_caps`: an iframe's page has the page's, never more).
