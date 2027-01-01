@@ -202,7 +202,11 @@ function signatureHeader() {
 
 test('size changes of ordinary loose files and same-size digest failures cannot use package verification', (t) => {
   const { app, scratch, write } = fixture(t);
-  const verify = t.mock.method(require('node:child_process'), 'execFileSync', () => { throw Error('unexpected'); });
+  // (Whatever the verification of the package says: here, that it is right.)
+  t.mock.method(require('node:child_process'), 'spawn', (command, args) => {
+    fs.writeFileSync(args[4], '0\n');
+    return { pid: 1, on() {}, unref() {}, kill() {} };
+  });
   const integrity = { algorithm: 'SHA256', hash: '0'.repeat(64) };
   for (const [size, body, problem] of [[4, 'text file', /size/], [60, signatureHeader(), /integrity/]]) {
     write('node_modules.asar', archive({ pkg: { unpacked: true, size, integrity } }));
@@ -211,7 +215,6 @@ test('size changes of ordinary loose files and same-size digest failures cannot 
     assert.throws(() => prepare(fs.realpathSync.native(app)), problem);
     assert.deepEqual(fs.readdirSync(scratch), []);
   }
-  assert.equal(verify.mock.callCount(), 0);
 });
 
 test('macOS refuses an invalid bundle or a modified copy, with one offline verification per run', { skip: process.platform !== 'darwin' }, (t) => {
@@ -230,20 +233,30 @@ test('macOS refuses an invalid bundle or a modified copy, with one offline verif
   write('node_modules.asar', archive({ a: entry, b: entry }));
   write('node_modules.asar.unpacked/a', thin);
   write('node_modules.asar.unpacked/b', Buffer.concat([fat, thin, thin]));
-  const verify = t.mock.method(require('node:child_process'), 'execFileSync', () => { throw Error('invalid package'); });
+  const there = fs.existsSync;
+  let word = '1\n';
+  let meanwhile = () => {};
+  // (Its word comes once it is waited for: the copies are made by then.)
+  t.mock.method(fs, 'existsSync', (file) => {
+    if (path.basename(file) === 'verified' && !there(file)) {
+      meanwhile(path.dirname(file));
+      fs.writeFileSync(file, word);
+    }
+    return there(file);
+  });
+  const verify = t.mock.method(require('node:child_process'), 'spawn', () => ({ pid: 1, on() {}, unref() {}, kill() {} }));
   assert.throws(() => prepare(source), /signature verification failed/);
   assert.deepEqual(fs.readdirSync(scratch), []);
   assert.equal(verify.mock.callCount(), 1);
   const [command, args, options] = verify.mock.calls[0].arguments;
-  assert.equal(command, '/usr/bin/codesign');
-  assert.deepEqual(args, ['--verify', '--strict', '--deep', path.resolve(source, '../../..')]);
+  assert.equal(command, '/bin/sh');
+  assert.match(args[1], /\/usr\/bin\/codesign --verify --strict --deep "\$1" /);
+  assert.equal(args[3], path.resolve(source, '../../..'));
   assert.equal(options.shell, false);
 
   process.env.UNBOUND_ELECTRON_ASAR_SCRATCH = scratch;
-  verify.mock.mockImplementation(() => {
-    const [privateRoot] = fs.readdirSync(scratch);
-    fs.writeFileSync(path.join(scratch, privateRoot, 'app/node_modules.asar/a'), 'changed');
-  });
+  word = '0\n';
+  meanwhile = (privateRoot) => fs.writeFileSync(path.join(privateRoot, 'app/node_modules.asar/a'), 'changed');
   assert.throws(() => prepare(source), /signed copy mismatch/);
   assert.equal(verify.mock.callCount(), 2);
   assert.deepEqual(fs.readdirSync(scratch), []);
