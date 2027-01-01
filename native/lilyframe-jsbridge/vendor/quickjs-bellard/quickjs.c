@@ -6925,6 +6925,12 @@ static void compute_value_size(JSValueConst val, JSMemoryUsage_helper *hp)
     }
 }
 
+/* What the allocator has given out, JSMemoryUsage's malloc_size, without going through every object as the walk below does. */
+size_t JS_LilyMallocSize(JSRuntime *rt)
+{
+    return rt->malloc_ctx.malloc_state.malloc_size;
+}
+
 void JS_ComputeMemoryUsage(JSRuntime *rt, JSMemoryUsage *s)
 {
     struct list_head *el, *el1;

@@ -8425,3 +8425,21 @@ fn unused_iframes_make_no_realm_and_a_removed_ones_realm_is_freed() {
         assert!(bytes_after < most, "its realm freed ({round}): {bytes_none} bytes, {bytes1} with it, {bytes_after} after");
     }
 }
+
+/// How much memory a world uses is asked twice a second by a window that has a budget: said at once, however many objects its
+/// pages made. (QuickJS went through all of them, 5 ms of the thread that draws for an article of Wikipedia.)
+#[test]
+fn what_a_world_uses_is_said_without_going_through_it() {
+    let w = World::new();
+    let used = || unsafe { lfjs_memory_used(w.js) };
+    let before = used();
+    w.eval("globalThis.kept = Array.from({ length: 200000 }, (_, i) => ({ i })); 0");
+    let with = used();
+    assert!(with > before + 200_000 * 16, "{before}, then {with}");
+    let from = std::time::Instant::now();
+    for _ in 0..1000 {
+        std::hint::black_box(used());
+    }
+    // (Going through them took some 5 ms a time.)
+    assert!(from.elapsed().as_millis() < 1000, "{:?} for a thousand", from.elapsed());
+}

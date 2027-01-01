@@ -18569,6 +18569,12 @@ void JS_LilyFunctionStats(JSRuntime *rt, size_t out[4])
     }
 }
 
+/* What the allocator has given out, JSMemoryUsage's malloc_size, without going through every object as the walk below does. */
+size_t JS_LilyMallocSize(JSRuntime *rt)
+{
+    return rt->malloc_state.malloc_size;
+}
+
 void JS_ComputeMemoryUsage(JSRuntime *rt, JSMemoryUsage *s)
 {
     struct list_head *el, *el1;

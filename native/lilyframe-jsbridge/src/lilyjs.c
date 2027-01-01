@@ -2408,10 +2408,11 @@ LILYJS_API int lilyjs_result_lent(lilyjs *js, uint8_t *bytes, size_t length, voi
 
 LILYJS_API size_t lilyjs_memory_used(lilyjs *js)
 {
-    JSMemoryUsage usage;
-    JS_ComputeMemoryUsage(js->rt, &usage);
+    extern size_t JS_LilyMallocSize(JSRuntime *rt);
     /* LFJS_MEMORY_DUMP: where the world's memory is (atoms, strings, objects, functions' bytecode), on stderr. */
     if (getenv("LFJS_MEMORY_DUMP")) {
+        JSMemoryUsage usage;
+        JS_ComputeMemoryUsage(js->rt, &usage);
         JS_DumpMemoryUsage(stderr, &usage, js->rt);
 #ifndef LILYJS_BELLARD
         {
@@ -2425,7 +2426,8 @@ LILYJS_API size_t lilyjs_memory_used(lilyjs *js)
         }
 #endif
     }
-    return (size_t)usage.malloc_size;
+    /* (Asked twice a second by a window that has a memory budget: not the walk of every object, which held a large page.) */
+    return JS_LilyMallocSize(js->rt);
 }
 
 LILYJS_API uint64_t lilyjs_source_hash(const char *code, size_t length)
