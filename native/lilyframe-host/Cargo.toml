@@ -37,6 +37,12 @@ frog-memory = { git = "ssh://git@192.168.0.78/alexandre/frog-memory.git", rev = 
 [target.'cfg(windows)'.dependencies]
 image-webp = "0.2.5"
 
+# Photographs on the Mac (src/decode/jpeg.rs; SPEC.md, 2027-01-01). Without its `neon` and `x86`, which are its unsafe code: it
+# then forbids itself any, and reads files of the web. Built for speed in every program that ships: the profile
+# `package.zune-jpeg` of their Cargo.toml.
+[target.'cfg(target_os = "macos")'.dependencies]
+zune-jpeg = { version = "0.5.19", default-features = false, features = ["std"] }
+
 # openat and O_NOFOLLOW for std.system's files (src/froglet/process_files.rs): their values differ by system and
 # architecture.
 [target.'cfg(unix)'.dependencies]
@@ -48,6 +54,13 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 panic = "unwind"
+
+# (Its photographs: built for size, the reader takes twice as long. SPEC.md, 2027-01-01.)
+[profile.release.package.zune-jpeg]
+opt-level = 3
+
+[profile.release.package.zune-core]
+opt-level = 3
 
 # cargo-mutants only (`.cargo/mutants.toml` selects it): the test profile, incremental, without debug info.
 # debug-assertions and overflow-checks stay those of `test`, so a mutant behaves as it does under `cargo test`.

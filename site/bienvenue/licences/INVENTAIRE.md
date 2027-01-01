@@ -103,6 +103,7 @@ Abréviations : **FL** = `froglight`, **Lite** = `froglight-lite`, **Pont** = `l
 | **Blink : `quirks.css`, une partie de `html.css`** | 158 | Lars Knoll, Apple | **LGPL 2 ou plus** | FL | **Problème E** | en-têtes des deux fichiers, comparaison ligne à ligne |
 | quickjs-ng, modifié | 0.18.0 | F. Bellard, C. Gordon, B. Noordhuis, S. Ibarra Corretgé, M. Kolny | MIT | Pont (QuickJS) | Notice | `vendor/quickjs-ng`, `LICENSE` officiel |
 | events, buffer, base64-js, path-browserify, readable-stream, string_decoder, safe-buffer, util-deprecate | voir `VENDOR-LICENSES` | Joyent et Node, F. Aboukhadijeh, J. Little, J. Halliday, N. Rajlich | MIT | Pont | Notice | `src/node/js/VENDOR-LICENSES` |
+| zune-jpeg, zune-core | 0.5.19, 0.5.6 | zune-image developers | MIT, Apache-2.0 ou zlib (MIT retenue) | FL | Notice | `LICENSE-MIT` du paquet ; macOS seulement, depuis le 1er janvier 2027 |
 | ieee754 | 1.2.1 | Fair Oaks Labs | BSD-3-Clause | Pont | Notice | idem |
 | inherits | 2.0.4 | Isaac Z. Schlueter | ISC | Pont | Notice | idem |
 

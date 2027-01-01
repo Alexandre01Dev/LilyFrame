@@ -300,7 +300,12 @@ pub fn decode_frames_to<F>(bytes: &[u8], keep: &dyn Fn(u32, u32, Vec<u8>) -> F) 
     if let Some(animation) = animated {
         return Some(animation);
     }
-    let (width, height, rgba) = platform::decode_here(bytes, format)?;
+    // (A photograph by a reader made for them, where there is one; what it is not given, or refuses, by the system's codec.)
+    #[cfg(target_os = "macos")]
+    let read = if format == Format::Jpeg { jpeg::open(bytes) } else { None };
+    #[cfg(not(target_os = "macos"))]
+    let read = None;
+    let (width, height, rgba) = read.or_else(|| platform::decode_here(bytes, format))?;
     Some(Animation { width, height, frames: vec![keep(width, height, rgba)], delays: vec![0], plays: Some(1) })
 }
 
@@ -1056,6 +1061,10 @@ fn declared(d: &[u8]) -> Option<(u32, u32)> {
     }
     None
 }
+
+#[cfg(target_os = "macos")]
+#[path = "decode/jpeg.rs"]
+mod jpeg;
 
 #[cfg(windows)]
 #[path = "decode/webp.rs"]
