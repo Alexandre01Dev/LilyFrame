@@ -38,11 +38,22 @@ impl Drop for AsInAProgram {
 /// The nodes a box holds at least, itself counted, for its stretches to be kept: fewer are painted as fast.
 const FROM: u32 = if cfg!(test) { 1 } else { 4 };
 
-/// A box's turn: the walk of the boxes in the flow, or that of the positioned ones and of the layers.
+/// A box's turn: the walk of the boxes in the flow, or that of the positioned ones and of the layers. Beside floats, that of the
+/// blocks, of the floats, of what is in lines (`Phase`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Turn {
     Flow,
     Placed,
+    Blocks,
+    Floats,
+    Lines,
+}
+
+impl Turn {
+    /// The clips around it are pushed when something of it is painted, not before (`Painter::enter_unpainted`).
+    fn enters(self) -> bool {
+        matches!(self, Turn::Placed | Turn::Floats | Turn::Lines)
+    }
 }
 
 /// Where a box is drawn from, and what of it shows.
@@ -307,7 +318,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
                 return Begun::Plain;
             }
             // (The clips around it, which its first command would have pushed.)
-            if drew && turn == Turn::Placed {
+            if drew && turn.enters() {
                 self.flush();
             }
             if let Some(tape) = tape.and_then(|tape| self.stretches.tapes.get(tape as usize))

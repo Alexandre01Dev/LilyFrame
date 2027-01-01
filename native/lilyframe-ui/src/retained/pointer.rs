@@ -27,7 +27,7 @@
 //! A batch of inputs is staged and committed like a mutation batch: on error, or when the caller's
 //! event or path buffer is too small, no pointer state changes.
 
-use super::paint::{Layer, PaintRect, clamped, inner};
+use super::paint::{Extents, Layer, PaintRect, Phase, clamped, inner};
 use super::parts::Part;
 use super::space::{Around, Point, Space};
 use super::{NodeId, Radii, Rect, UiDocument, committed_node};
@@ -347,6 +347,7 @@ impl UiDocument {
             layers: self.z_indexed > 0,
             settling: self.settling > 0,
             columns: self.multicols > 0,
+            extents: self.extents(),
             origin: (x, y),
             root_clipped: false,
             beside: std::cell::Cell::new(0),
@@ -751,6 +752,8 @@ struct Hit<'d> {
     settling: bool,
     /// It holds columns: only there is a box drawn in parts.
     columns: bool,
+    /// What each box holds, floats among it.
+    extents: std::cell::Ref<'d, Extents>,
     /// The point, and whether the root's clip cuts it off (for fixed boxes).
     origin: Point,
     root_clipped: bool,
@@ -1199,7 +1202,7 @@ impl Hit<'_> {
             if let Some(found) = self.positioned(slot, depth, within) {
                 return Some(found);
             }
-            if let Some(found) = self.flow(slot, depth, within) {
+            if let Some(found) = self.flow_from(slot, depth, within) {
                 return Some(found);
             }
             if self.layers
@@ -1220,31 +1223,67 @@ impl Hit<'_> {
         match stage {
             Stage::Above => self.layers.then(|| self.layers_of(slot, depth, Sign::Positive, within)).flatten(),
             Stage::Positioned => self.positioned(slot, depth, within),
-            Stage::Flow => self.flow(slot, depth, within),
+            Stage::Flow => self.flow_from(slot, depth, within),
             _ => self.layers.then(|| self.layers_of(slot, depth, Sign::Negative, within)).flatten(),
         }
     }
 
-    /// The in-flow boxes inside `slot` that are not positioned, from the last (`spot` among its children).
-    fn flow(&self, slot: u32, depth: usize, spot: Spot) -> Option<u32> {
+    /// The boxes painted from `slot`, those in its flow, from the last (`spot` among its children): in one walk, or with a float
+    /// among them what is in lines, then the floats, then the blocks (`Painter::flow_from`).
+    fn flow_from(&self, slot: u32, depth: usize, spot: Spot) -> Option<u32> {
+        if !self.extents.holds_floats(slot) {
+            return self.flow(slot, depth, spot, Phase::All);
+        }
+        [Phase::Lines, Phase::Floats, Phase::Blocks].into_iter().find_map(|phase| self.flow(slot, depth, spot, phase))
+    }
+
+    /// The in-flow boxes inside `slot` that are not positioned, from the last (`spot` among its children): what is painted of them
+    /// in `phase`.
+    fn flow(&self, slot: u32, depth: usize, spot: Spot, phase: Phase) -> Option<u32> {
         let mut steps = self.document.live_count;
         let mut child = self.last_child(slot, depth);
         while let Some(current) = child {
             if self.document.layer(current) == Layer::Flow
                 && let Some(at) = self.visit(current, spot)
+                && let Some(found) = self.flow_box(current, depth, at, phase)
             {
-                if let Some(within) = self.within(current, at)
-                    && let Some(found) = self.flow(current, depth + 1, within)
-                {
-                    return Some(found);
-                }
-                if self.hits(current, at) {
-                    return Some(current);
-                }
+                return Some(found);
             }
             child = self.previous(current, &mut steps);
         }
         None
+    }
+
+    /// `flow`'s step for an in-flow box (`current`, a child of the box at `depth`) the point reaches at `at`.
+    fn flow_box(&self, current: u32, depth: usize, at: Spot, phase: Phase) -> Option<u32> {
+        let inside = |phase: Option<Phase>| {
+            let within = self.within(current, at)?;
+            match phase {
+                Some(phase) => self.flow(current, depth + 1, within, phase),
+                None => self.flow_from(current, depth + 1, within),
+            }
+        };
+        let own = |painted: bool| (painted && self.hits(current, at)).then_some(current);
+        let floats = self.extents.holds_floats(current);
+        if phase == Phase::All {
+            // (Floats of its own: it is painted whole.)
+            return inside((!floats).then_some(phase)).or_else(|| own(true));
+        }
+        let style = &self.document.styles[current as usize];
+        if style.layout.display != Display::Contents && self.document.is_atomic(current) {
+            let turn = if style.layout.float == crate::flex::Float::None { Phase::Lines } else { Phase::Floats };
+            return if phase == turn { inside(None).or_else(|| own(true)) } else { None };
+        }
+        if phase == Phase::Floats && !floats {
+            return None;
+        }
+        let lined = self.document.lined(current);
+        let painted = match phase {
+            Phase::Blocks => !lined,
+            Phase::Lines => lined || style.text.is_some() || style.content.is_some(),
+            _ => false,
+        };
+        inside(Some(phase)).or_else(|| own(painted))
     }
 
     /// The positioned boxes inside `slot` (z-index auto) and its contexts at 0, from the last.
@@ -1277,7 +1316,7 @@ impl Hit<'_> {
             if let Some(found) = self.positioned(current, depth + 1, within) {
                 return Some(found);
             }
-            if let Some(found) = self.flow(current, depth + 1, within) {
+            if let Some(found) = self.flow_from(current, depth + 1, within) {
                 return Some(found);
             }
         }
