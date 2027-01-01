@@ -255,6 +255,9 @@ pub struct DrawList {
     /// Whether the renderer draws cut shapes too (`Shape::is_cut`, the engine's UI shader mode 12): a translucent box's
     /// shadow is then left out of the box's curve with no mask. Kept when the list is cleared, as `round_shapes`.
     pub cut_shapes: bool,
+    /// Whether it draws the cut slices of a shadow's texture turned by a matrix too, edge to edge as its other slices. Kept when the
+    /// list is cleared, as `round_shapes`.
+    pub turned_cuts: bool,
     /// Whether the renderer draws a shape whose edges fall between two pixels as it is (`oval`), and not to whole ones. Kept
     /// when the list is cleared, as `round_shapes`.
     pub fine_shapes: bool,
@@ -420,6 +423,7 @@ impl DrawList {
             shapes: Vec::new(),
             round_shapes: false,
             cut_shapes: false,
+            turned_cuts: false,
             fine_shapes: false,
             round_clips: false,
             pixel_scale: 1.0,
@@ -1108,6 +1112,7 @@ impl DrawList {
         let mut page = DrawList::new();
         (page.round_shapes, page.cut_shapes, page.fine_shapes, page.round_clips, page.track_owners) =
             (self.round_shapes, self.cut_shapes, self.fine_shapes, self.round_clips, self.track_owners);
+        page.turned_cuts = self.turned_cuts;
         page.item_budget = self.item_budget;
         (page.dash_budget, page.corner_budget, page.mask_budget) = (self.dash_budget, self.corner_budget, self.mask_budget);
         (page.small_mask_budget, page.blur_budget, page.stand_ins) = (self.small_mask_budget, self.blur_budget, self.stand_ins);
@@ -1134,6 +1139,69 @@ impl DrawList {
     }
 
     /// The index of the clip in force (-1 for none), as an item drawn now records it.
+    /// Takes out what nobody can see: what a picture or a colour drawn after it wholly covers (a photograph as large as the page, over the
+    /// gradient and the colour behind it: two thirds of what the card painted). How many items went. `opaque`: whether a texture
+    /// has no pixel one sees through. To be called last, each item where it is drawn, for a list nothing else indexes.
+    ///
+    /// A cover is drawn as it is, with no corner, turn, layer nor filter, and hides by the whole pixels inside its edges, a quarter of
+    /// `size` (the surface's, in pixels) at least. What is in a layer stays; a backdrop's filter and a blend read what is under them: no
+    /// cover drawn after one hides what came before it.
+    pub fn drop_covered(&mut self, scale: f32, size: (f32, f32), opaque: &dyn Fn(u32) -> bool) -> usize {
+        let least = size.0 * size.1 / 4.0;
+        let window = Rect::new(0.0, 0.0, size.0, size.1);
+        let mut covers: Vec<Rect> = Vec::new();
+        let mut hidden = vec![false; self.items.len()];
+        let mut layers = 0u32;
+        for (at, item) in self.items.iter().enumerate().rev() {
+            match item.kind {
+                ItemKind::LayerEnd => layers += 1,
+                ItemKind::LayerBegin => {
+                    layers = layers.saturating_sub(1);
+                    if Self::blend_of(item) != 0 {
+                        covers.clear();
+                    }
+                }
+                ItemKind::LayerMask => {}
+                ItemKind::Backdrop => covers.clear(),
+                _ if layers > 0 => {}
+                kind => {
+                    let clip = usize::try_from(item.clip).ok();
+                    let cut = |r: Rect| clip.and_then(|c| self.clips.get(c)).map_or(r, |c| r.intersect(c));
+                    let drawn = cut(self.drawn_bounds(item.matrix, item.rect));
+                    // (A pixel more: soft edges, a letter's own.)
+                    let (left, top) = ((drawn.x * scale).floor() - 1.0, (drawn.y * scale).floor() - 1.0);
+                    let all = Rect::new(left, top, (drawn.right() * scale).ceil() + 1.0 - left, (drawn.bottom() * scale).ceil() + 1.0 - top).intersect(&window);
+                    if covers.iter().any(|c| all.x >= c.x && all.y >= c.y && all.right() <= c.right() && all.bottom() <= c.bottom()) {
+                        hidden[at] = true;
+                        continue;
+                    }
+                    let plain = item.matrix == 0
+                        && item.rgba & 0xFF == 0xFF
+                        && item.radius == 0.0
+                        && item.bottom_radius == 0.0
+                        && clip.and_then(|c| self.clip_rounds.get(c)).is_none_or(|r| !r.is_round())
+                        && match kind {
+                            ItemKind::Rect => item.thickness == 0.0,
+                            ItemKind::Image => opaque(item.texture),
+                            _ => false,
+                        };
+                    if plain && covers.len() < 4 {
+                        let r = cut(item.rect);
+                        let (x, y) = ((r.x * scale - 0.01).ceil(), (r.y * scale - 0.01).ceil());
+                        let whole = Rect::new(x, y, (r.right() * scale + 0.01).floor() - x, (r.bottom() * scale + 0.01).floor() - y).intersect(&window);
+                        if whole.w * whole.h >= least {
+                            covers.push(whole);
+                        }
+                    }
+                }
+            }
+        }
+        let before = self.items.len();
+        let mut hidden = hidden.into_iter();
+        self.items.retain(|_| !hidden.next().unwrap_or(false));
+        before - self.items.len()
+    }
+
     pub fn current_clip_index(&self) -> i32 {
         self.current
     }
@@ -1911,6 +1979,49 @@ mod tests {
 
     /// Where the foot of a letter is drawn for its line's baseline, measured in Chromium 158 on macOS on 2026-12-21
     /// (20 px Arial, screenshots at a device pixel ratio of 1, then of 2).
+    #[test]
+    fn what_an_opaque_picture_covers_is_not_drawn() {
+        const S: (f32, f32) = (200.0, 100.0);
+        let all = Rect::new(0.0, 0.0, 200.0, 100.0);
+        let uv = Rect::new(0.0, 0.0, 1.0, 1.0);
+        // Texture 7 is opaque, 8 is not.
+        let left = |make: &dyn Fn(&mut DrawList)| {
+            let mut list = DrawList::new();
+            list.clear();
+            make(&mut list);
+            list.drop_covered(1.0, S, &|t| t == 7);
+            list.items.iter().map(|i| (i.kind, i.texture)).collect::<Vec<_>>()
+        };
+        let (rect, image) = ((ItemKind::Rect, 0), |t| (ItemKind::Image, t));
+        let under = |l: &mut DrawList| {
+            l.image(8, all, uv, !0);
+            l.rect(all, 0x11223344, 0.0, None);
+        };
+        // A photograph over all of it, or a colour; what is drawn after stays.
+        assert_eq!(left(&|l| { under(l); l.image(7, all, uv, !0); l.rect(Rect::new(3.0, 3.0, 9.0, 9.0), 0xFF, 0.0, None) }), [image(7), rect]);
+        assert_eq!(left(&|l| { under(l); l.rect(all, 0xFF, 0.0, None) }), [rect]);
+        // Seen through, faint, with corners, turned, cut by a clip, or an edge within a pixel: nothing goes.
+        let covers: [&dyn Fn(&mut DrawList); 6] = [
+            &|l| l.image(8, all, uv, !0),
+            &|l| l.image(7, all, uv, 0xFFFF_FFFE),
+            &|l| l.rect(all, 0xFF, 6.0, None),
+            &|l| { l.push_matrix([1.0, 0.1, 0.0, 1.0, 0.0, 0.0]); l.image(7, all, uv, !0); l.pop_matrix() },
+            &|l| { l.push_clip(Rect::new(0.0, 0.0, 199.0, 100.0)); l.image(7, all, uv, !0); l.pop_clip() },
+            &|l| l.image(7, Rect::new(0.5, 0.0, 200.0, 100.0), uv, !0),
+        ];
+        for (n, cover) in covers.iter().enumerate() {
+            assert_eq!(left(&|l| { under(l); cover(l) }).len(), 3, "{n}");
+        }
+        // Half of it covered: what is wholly there goes, what goes past stays, a pixel from its edge too.
+        let half = Rect::new(0.0, 0.0, 100.0, 100.0);
+        assert_eq!(left(&|l| { l.rect(Rect::new(10.0, 10.0, 50.0, 50.0), 0xFF, 0.0, None); l.image(7, half, uv, !0) }), [image(7)]);
+        assert_eq!(left(&|l| { l.rect(Rect::new(10.0, 10.0, 90.0, 50.0), 0xFF, 0.0, None); l.image(7, half, uv, !0) }).len(), 2);
+        // In a layer, a picture is no cover, and what is in one stays. A blend between the two reads what is under it.
+        assert_eq!(left(&|l| { under(l); l.push_layer(0.5); l.image(7, all, uv, !0); l.pop_layer() }).len(), 5);
+        assert_eq!(left(&|l| { l.push_layer(0.5); l.rect(all, 0xFF, 0.0, None); l.pop_layer(); l.image(7, all, uv, !0) }).len(), 4);
+        assert_eq!(left(&|l| { under(l); l.push_blend_layer(1.0, None, 1); l.rect(half, 0xFF, 0.0, None); l.pop_layer(); l.image(7, all, uv, !0) }).len(), 6);
+    }
+
     #[test]
     fn a_baseline_is_drawn_on_a_pixel_of_the_screen() {
         for (baseline, one, two) in [(29.0, 29.0, 29.0), (29.1875, 29.0, 29.0), (29.25, 29.0, 29.5), (29.5, 30.0, 29.5), (29.6875, 30.0, 29.5), (29.75, 30.0, 30.0)] {

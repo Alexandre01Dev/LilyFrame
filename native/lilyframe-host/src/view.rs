@@ -192,6 +192,10 @@ pub trait Host: Textures {
     fn cut_shapes(&self) -> bool {
         false
     }
+    /// Whether it draws them turned too (`DrawList::turned_cuts`). Only with `cut_shapes`; none by default.
+    fn turned_cuts(&self) -> bool {
+        false
+    }
     /// Whether its renderer draws the pixels a shape's edges cover in part (`draw::BETWEEN_PIXELS`).
     fn fine_shapes(&self) -> bool {
         false
@@ -5745,6 +5749,7 @@ impl View {
         }
         list.round_shapes = host.round_shapes();
         list.cut_shapes = list.round_shapes && host.cut_shapes();
+        list.turned_cuts = list.cut_shapes && host.turned_cuts();
         list.fine_shapes = list.round_shapes && host.fine_shapes();
         list.round_clips = host.round_clips();
         list.pixel_scale = if pixel_scale.is_finite() && pixel_scale > 0.0 { pixel_scale } else { 1.0 };
@@ -8499,6 +8504,14 @@ impl View {
                     }
                 }
                 key = format!("{}|{pw}x{ph}|{}x{}{phase}", image.address, css.0, css.1);
+                if dither.is_some()
+                    && (band, by_bands) == (0, false)
+                    && let Some(made) = self.gradients_moving.carried(n, moving::place(layer, mask), &key, self.frames)
+                {
+                    (key, dither, stays) = (made, None, false);
+                    // (Dithered for where it is, once it rests.)
+                    self.rasters_pending = true;
+                }
                 if by_bands {
                     stays = false;
                     list.push_clip(clip);

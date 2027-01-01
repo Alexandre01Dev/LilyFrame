@@ -3429,6 +3429,7 @@
     __lily_clock(text) { setClock(+text || 0); return ''; },
     // What the page waits for comes at once, the clock standing still (a film's frame): "1" when there was something.
     __lily_hasten() { return hasten(); },
+    __lily_led(text) { led(+text || 0); return ''; },
     __lily_pump(text) { invalidateLayoutCache(); return toldDue = pump(+text || 0); },
     __lily_next() { return toldDue = nextDue(); },
     __lily_net_close() { netCloseRealm(); return ''; },

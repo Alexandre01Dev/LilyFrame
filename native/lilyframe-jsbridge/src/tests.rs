@@ -8523,6 +8523,30 @@ fn what_a_world_uses_is_said_without_going_through_it() {
     assert!(from.elapsed().as_millis() < 1000, "{:?} for a thousand", from.elapsed());
 }
 
+/// A film's picture brings the page's animation frame, the first one too, and at a rate that is not the screen's: one each, at its time.
+#[test]
+fn each_picture_of_a_film_brings_one_animation_frame() {
+    for step in [1000.0 / 60.0, 1000.0 / 24.0, 1000.0 / 120.0] {
+        let mut w = World::new();
+        w.call("__lily_load", PAGE);
+        w.call("__lily_run", "");
+        w.eval(
+            "globalThis.said = []; let first = null;
+             const loop = (at) => { first ??= at; said.push(Math.round((at - first) * 10) / 10); requestAnimationFrame(loop); };
+             requestAnimationFrame(loop);",
+        );
+        w.call("__lily_pump", "0");
+        for n in 0..5 {
+            let now = format!("{:.3}", f64::from(n) * step);
+            w.call("__lily_led", &now);
+            w.call("__lily_pump", &now);
+            w.call("__lily_pump", &now);
+            let want: Vec<String> = (0..=n).map(|k| format!("{}", (f64::from(k) * step * 10.0).round() / 10.0)).collect();
+            assert_eq!(w.eval("said.join()"), want.join(","), "{step}, picture {n}");
+        }
+    }
+}
+
 /// A film's frame that waits for its page's promise, its clock standing still: the page's next frame and its next timer come at
 /// once, one after the other, at the time it is; what comes again and again by itself does not.
 #[test]

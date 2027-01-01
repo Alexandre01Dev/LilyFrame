@@ -633,6 +633,18 @@ pub fn post(window: usize, message: u32, w: usize, l: isize) {
     }
 }
 
+/// Everything waits for this thread. One that works without rest and does not say so is put after the others, little by little: a
+/// film's page ran at priority 21, behind thirty threads that opened its photographs at 31, half as fast as alone.
+#[cfg(target_os = "macos")]
+pub fn in_front() {
+    unsafe extern "C" {
+        fn pthread_set_qos_class_self_np(class: u32, relative: i32) -> i32;
+    }
+    const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
+    // SAFETY: this thread's own class.
+    unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) };
+}
+
 /// This thread's work waits for whatever the user waits for.
 #[cfg(target_os = "macos")]
 pub fn in_background() {

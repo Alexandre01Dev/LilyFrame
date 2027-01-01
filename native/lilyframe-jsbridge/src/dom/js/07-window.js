@@ -364,6 +364,12 @@
     else if (timer.due > clock) timer.due = clock;
     return '1';
   }
+  // A film's next frame, its clock led to `now`: the page's own comes with it, at its time, be it asked for a moment ago or the film of
+  // another rate.
+  function led(now) {
+    setClock(now);
+    if (frameDue !== null) frameDue = clock;
+  }
   // A frame: the animation frame callbacks (all of those requested before it, with its time), then the observers.
   function runFrame() {
     const time = frameDue;

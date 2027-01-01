@@ -524,7 +524,9 @@ impl<'a> EngineHost<'a> {
     /// frame, drawn in parts, kept the texture of each of its frames until the page went: 260 MB a second.)
     fn take_dropped(&mut self) {
         for texture in self.images.take_dropped() {
-            self.let_go(texture);
+            if !self.images.is_of_a_board(texture) {
+                self.let_go(texture);
+            }
         }
     }
 
@@ -1136,6 +1138,9 @@ impl EngineHost<'_> {
     fn delete_undrawn(&mut self, textures: Vec<u32>) {
         for texture in textures {
             self.sizes.remove(&texture);
+            if self.images.is_of_a_board(texture) {
+                continue;
+            }
             // SAFETY: a texture this host uploaded, not drawn in the last frame (its list no longer names it).
             unsafe { (self.e.texture_delete)(texture, self.window) };
         }
@@ -1287,6 +1292,11 @@ impl Host for EngineHost<'_> {
     fn cut_shapes(&self) -> bool {
         // A fill less an ellipse, a texture through it or not (mode 12: engine_ui_shader_modes 13 or more).
         self.e.optional.engine_ui_shader_modes.is_some_and(|modes| unsafe { modes() } >= 13)
+    }
+
+    fn turned_cuts(&self) -> bool {
+        // (`renderer::write_shape`.)
+        self.cut_shapes()
     }
 
     fn fine_shapes(&self) -> bool {

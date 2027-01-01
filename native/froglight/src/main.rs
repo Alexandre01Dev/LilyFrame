@@ -2061,6 +2061,23 @@ fn hot_dll() -> Option<String> {
     named.or_else(|| std::env::var("FROGLIGHT_HOT").ok()).filter(|p| !p.trim().is_empty())
 }
 
+/// Each of these photographs opened until it has made 50 million pixels, one after the other, by the reader the pages have. 0, or
+/// 1 when one is not opened.
+fn open_photographs(files: &[String]) -> i32 {
+    for file in files {
+        let mut made = 0u64;
+        let bytes = std::fs::read(file).unwrap_or_default();
+        while made < 50_000_000 {
+            let Some(opened) = lilyframe_host::decode::decode_frames_here(&bytes) else {
+                eprintln!("froglight: {file}: not opened");
+                return 1;
+            };
+            made += u64::from(opened.width) * u64::from(opened.height);
+        }
+    }
+    0
+}
+
 fn froglight_main() {
     #[cfg(target_os = "macos")]
     space_efficient_malloc();
@@ -2080,6 +2097,11 @@ fn froglight_main() {
     if raw.len() == 2 && raw[1] == "--parts" {
         println!("{}", parts::COMPILED.iter().filter(|(_, has)| *has).map(|(name, _)| *name).collect::<Vec<_>>().join(" "));
         return;
+    }
+    // What a release is judged by (native/check-speed.sh): photographs opened over and over by the code as it was linked, with no
+    // window nor engine.
+    if raw.get(1).map(String::as_str) == Some("--open-photographs") {
+        std::process::exit(open_photographs(&raw[2..]));
     }
     if let Some(result) = package::open_lite(&raw[1..]) {
         match result {
@@ -4062,13 +4084,16 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         Some(to) => Some(give_frames::Giver::open(to)?),
         None => None,
     };
+    // (Its words were read when the link was opened.)
     #[cfg(target_os = "macos")]
-    if giver.is_some() {
+    let share = args.give_frames.as_deref().and_then(|arg| give_frames::Share::of(arg).ok());
+    #[cfg(target_os = "macos")]
+    if let Some(share) = share.filter(|_| giver.is_some()) {
         // (The film waits for its pictures, and nothing else of this process works meanwhile: as many at once as there are
-        // cores.)
-        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
-        lilyframe_host::images::decode_at_once(cores);
-        lilyframe_host::decode::keep_buffers(cores);
+        // cores, or as it was given of them.)
+        lilyframe_host::images::decode_at_once(share.cores);
+        lilyframe_host::decode::keep_buffers(share.cores);
+        sys::in_front();
     }
     let giving = args.give_frames.is_some();
     // An Electron window: its views' pages that run in page hosts shown over its page, from the surfaces they share with
@@ -4137,11 +4162,15 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     host.images.displayed = args.images_displayed;
     host.images.frames_given = giving;
     #[cfg(target_os = "macos")]
+    if let Some(share) = share {
+        host.images.ahead_bytes = share.ahead << 20;
+    }
+    #[cfg(target_os = "macos")]
     let mut resting = boards::Resting::default();
     #[cfg(target_os = "macos")]
     if giving && std::env::var_os("FROGLIGHT_FILM_COPIES").is_none() {
         // (To be measured beside the other way, each photograph copied to the card.)
-        host.images.boards = boards::of(e, window);
+        host.images.boards = boards::of(e, window, &mut resting);
     }
     // (A window of its own too where the engine writes over a texture: what was drawn from it before keeps its pixels.)
     host.draws_late = args.view_out.is_some() || cfg!(windows);
@@ -4163,6 +4192,11 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     host.images.set_root(view.frame_site.as_ref().map(|s| s.root.as_str()));
     // A capture runs transitions and animations on a clock of its own, a 60th of a second a frame (as LilyFrameDesktop).
     view.motion_virtual_clock = capture.is_some() || giving;
+    // A film's stands at 0 while its page loads, however long that takes: its first frame is the page as it opens, and frame n the
+    // page n frames later, by its animations and by what its scripts read.
+    if giving {
+        view.lead_clock(0.0);
+    }
     // The iframes' pages run their scripts each in a world of the JS bridge, when it is there (as the page's own), with
     // nothing granted: an iframe inherits no capability from its page (C3, audit 2026-11-25), but the memory the page's
     // scripts were granted (`frame_caps`: an iframe's page has the page's, never more).
@@ -4412,6 +4446,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // (Where a film's time goes: its scripts, its layout, its paint, in milliseconds.)
     #[cfg(target_os = "macos")]
     let (mut film, mut asks_page) = ([0f64; 3], false);
+    #[cfg(target_os = "macos")]
+    let mut film_covered = 0usize;
     let mut list = DrawList::new();
     // The memory budget: its accounts pushed from this loop, its releasers run between frames (`memory_budget`).
     let memory = memory_budget_start(&args);
@@ -6699,18 +6735,19 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             if g.loaded(still) {
                 let Some((asked, clock)) = g.next(view.motion_now()) else {
                     eprintln!(
-                        "frames given: {} drawn, {} the same as the one before; waited {:.0} ms to be asked, {:.0} ms for pictures, {:.0} ms for a surface; scripts {:.0} ms, layout {:.0} ms, paint {:.0} ms",
-                        g.given, g.same, g.waited[0], g.waited[1], g.waited[2], film[0], film[1], film[2]
+                        "frames given: {} drawn, {} the same as the one before; waited {:.0} ms to be asked, {:.0} ms for pictures, {:.0} ms for a surface; scripts {:.0} ms, layout {:.0} ms, paint {:.0} ms; {} things covered by others not painted",
+                        g.given, g.same, g.waited[0], g.waited[1], g.waited[2], film[0], film[1], film[2], film_covered
                     );
                     cpuprof::report();
                     break;
                 };
                 view.lead_clock(clock);
                 let since = Instant::now();
+                s.lead(w, &mut view);
                 if !std::mem::replace(&mut asks_page, true) {
                     let _ = lilyframe_host::scripts::JsWorld::eval(w, give_frames::ASKS, "froglight:give-frames");
                 }
-                s.call_function(w, &mut view, "__froglight_frame", &format!("{{\"n\":{},\"num\":{},\"den\":{}}}", asked.n, asked.num, asked.den));
+                s.call_function(w, &mut view, "__froglight_frame", &g.told(&asked));
                 film[0] += ms_since(since, Instant::now());
             }
         }
@@ -7424,6 +7461,11 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             frame_done(&mut times, (&mut window_stats, &mut watch), trace_times, view.frames, started, input_started, None);
             continue;
         }
+        // (What no one can see is not painted: the card is what several films at once wait for.)
+        #[cfg(target_os = "macos")]
+        if giver.is_some() && !list.track_owners {
+            film_covered += list.drop_covered(scale, (fb_w as f32, fb_h as f32), &|texture| host.images.is_of_a_board(texture));
+        }
         #[cfg(target_os = "macos")]
         let given = match giver.as_mut() {
             Some(g) => match g.begin(fb_w, fb_h) {
@@ -7526,6 +7568,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             host.release_undrawn_rasters(u64::MAX);
             let left = host.images.boards_left();
             resting.frame_sent(e, g.given, left);
+            for texture in resting.textures_over() {
+                // SAFETY: a texture made on a surface of the store's (boards.rs), which no frame under way draws from.
+                unsafe { (e.texture_delete)(texture, window) };
+            }
             unsafe { (e.engine_bind_window_framebuffer)(window) };
             film[2] += ms_since(draw_started, Instant::now());
         }

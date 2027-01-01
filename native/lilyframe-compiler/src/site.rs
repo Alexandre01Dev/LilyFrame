@@ -5,7 +5,7 @@
 use crate::casing::InvariantCase;
 use crate::compiler::{compile, CompileOptions, CompiledPage, Platform};
 use crate::truetype::TrueType;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 
@@ -1674,23 +1674,80 @@ pub fn read_image(address: &str) -> Option<Vec<u8>> {
 /// The largest image file read.
 pub const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 
-/// The first `count` bytes of an image and its whole length: enough to read its header without reading the file (a
-/// data: URL is its bytes already: all of them). None for a file that is not there or past `MAX_IMAGE_BYTES`.
+/// The first `count` bytes of an image (`image_head`: fewer when they are enough) and its whole length: enough to read its header
+/// without reading the file (a data: URL is its bytes already: all of them). None for a file that is not there or past `MAX_IMAGE_BYTES`.
 pub fn read_image_head(address: &str, count: usize) -> Option<(Vec<u8>, u64)> {
     if is_data_url(address) {
         let bytes = read_image(address)?;
         let length = bytes.len() as u64;
         return Some((bytes, length));
     }
-    use std::io::Read;
-    let file = crate::held::open(address).ok()?;
+    // (Asked three times of each picture a page shows, by its script, its boxes and its drawing: opening its file took a seventh of
+    // the page's thread while a page showed one after the other.)
+    static READ: Mutex<VecDeque<(String, (u64, std::time::SystemTime), Vec<u8>)>> = Mutex::new(VecDeque::new());
+    const KEPT: usize = 64;
+    let (length, modified) = crate::held::stamp(address)?;
+    if length > MAX_IMAGE_BYTES {
+        return None;
+    }
+    let of_now = modified.map(|m| (length, m));
+    if let Some((_, _, head)) = READ.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().find(|(a, s, _)| Some(*s) == of_now && a == address) {
+        return Some((head[..head.len().min(count)].to_vec(), length));
+    }
+    let mut file = crate::held::open(address).ok()?;
     let length = file.length().ok()?;
     if length > MAX_IMAGE_BYTES {
         return None;
     }
-    let mut head = Vec::new();
-    file.take(count as u64).read_to_end(&mut head).ok()?;
+    let head = image_head(&mut file, count).ok()?;
+    // (Those that are enough for anyone, 4 KB each at most.)
+    if let Some(stamp) = of_now.filter(|s| s.0 == length)
+        && count >= FIRST
+        && (head.len() == FIRST && says_its_frame(&head) || head.len() < FIRST && head.len() as u64 == length)
+    {
+        let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
+        read.retain(|(a, _, _)| a != address);
+        if read.len() >= KEPT {
+            read.pop_front();
+        }
+        read.push_back((address.to_owned(), stamp, head.clone()));
+    }
     Some((head, length))
+}
+
+/// The first `count` bytes of an image's file, or the first 4 KB alone when they say what those would of its size and of how it is
+/// turned: a JPEG's do, whose Exif is before its frame header, and its frame header before its tables' end. (Most of a page's
+/// photographs; each was read by 64 KB, three times, on the thread that runs the page.)
+pub fn image_head(file: &mut impl std::io::Read, count: usize) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut head = Vec::with_capacity(FIRST);
+    file.by_ref().take(count.min(FIRST) as u64).read_to_end(&mut head)?;
+    if head.len() == FIRST && count > FIRST && !says_its_frame(&head) {
+        file.take((count - FIRST) as u64).read_to_end(&mut head)?;
+    }
+    Ok(head)
+}
+
+const FIRST: usize = 4096;
+
+/// Whether these first bytes of a file are a JPEG's with its frame header whole among them.
+fn says_its_frame(d: &[u8]) -> bool {
+    if !d.starts_with(&[0xFF, 0xD8]) {
+        return false;
+    }
+    let mut i = 2;
+    while let Some(&[0xFF, marker, high, low]) = d.get(i..i + 4) {
+        if marker == 0xFF {
+            i += 1;
+            continue;
+        }
+        let end = i + 2 + usize::from(u16::from_be_bytes([high, low]));
+        if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+            return end <= d.len();
+        }
+        i = end;
+    }
+    false
 }
 
 /// `count` bytes of an image from `at` (fewer at its end), `MAX_IMAGE_BYTES` at most: a part of it `read_image_head` did
@@ -4450,6 +4507,38 @@ mod native_within_tests {
             assert!(!native_within_root(&site, &base.join("Site").join("img").join("new.png")), "a file to be made in Site");
         }
         std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn a_pictures_head_is_read_again_once_its_file_changed() {
+        let path = std::env::temp_dir().join(format!("lilyframe-head-{}.jpg", std::process::id()));
+        let at = path.to_str().unwrap();
+        let of = |last: u8, more: usize| [&[0xFF, 0xD8, 0xFF, 0xC0, 0, 17][..], &[last; 15], &vec![last; more]].concat();
+        for (last, more) in [(1, 9000), (1, 9000), (2, 9001), (3, 20), (4, 21)] {
+            std::fs::write(&path, of(last, more)).unwrap();
+            for _ in 0..2 {
+                let (head, length) = super::read_image_head(at, 65536).unwrap();
+                assert!(length as usize == 21 + more && head.len() == (21 + more).min(4096) && head.ends_with(&[last]), "{last}");
+                assert_eq!(super::read_image_head(at, 10).unwrap().0, head[..10]);
+            }
+        }
+        std::fs::remove_file(&path).unwrap();
+        assert!(super::read_image_head(at, 65536).is_none());
+    }
+
+    #[test]
+    fn a_jpegs_first_bytes_are_enough_when_they_say_its_frame() {
+        let segment = |marker: u8, body: usize| [&[0xFF, marker][..], &(body as u16 + 2).to_be_bytes(), &vec![0; body]].concat();
+        let file = |exif: usize| [vec![0xFF, 0xD8], segment(0xE1, exif), segment(0xC0, 15), vec![7; 200_000]].concat();
+        // (Its frame header whole in them, cut by their end, past them: read as far as was asked.)
+        for (exif, read) in [(100, 4096), (4096 - 2 - 4 - 19, 4096), (4096 - 2 - 4 - 18, 65536), (30_000, 65536)] {
+            let bytes = file(exif);
+            let head = super::image_head(&mut &bytes[..], 65536).unwrap();
+            assert!(head.len() == read && bytes.starts_with(&head), "{exif}: {}", head.len());
+        }
+        assert_eq!(super::image_head(&mut &file(100)[..50], 65536).unwrap().len(), 50);
+        assert_eq!(super::image_head(&mut &file(30_000)[..], 20_000).unwrap().len(), 20_000);
+        assert_eq!(super::image_head(&mut &[b"\x89PNG\r\n\x1a\n".as_slice(), &[0; 9000]].concat()[..], 65536).unwrap().len(), 9008);
     }
 
     /// On Windows a native path is in Windows' form already: case folded, as the system folds it.

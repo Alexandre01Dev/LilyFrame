@@ -346,11 +346,13 @@ pub fn file_image_size(path: &std::path::Path) -> Option<String> {
 
 fn read_image_size(path: &str, length: u64) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut file = lilyframe_compiler::held::open(path).ok()?;
-    let mut head = Vec::new();
-    (&mut file).take(crate::decode::HEAD_BYTES as u64).read_to_end(&mut head).ok()?;
+    let head = match lilyframe_compiler::site::read_image_head(path, crate::decode::HEAD_BYTES) {
+        Some((head, _)) => head,
+        None => lilyframe_compiler::site::image_head(&mut lilyframe_compiler::held::open(path).ok()?, crate::decode::HEAD_BYTES).ok()?,
+    };
     if crate::decode::format(&head).is_some() {
         let size = crate::decode::size_of_head(&head, length, &mut |at, count| {
+            let mut file = lilyframe_compiler::held::open(path).ok()?;
             let mut part = Vec::new();
             file.seek(SeekFrom::Start(at)).ok()?;
             (&mut file).take(count as u64).read_to_end(&mut part).ok()?;
@@ -706,9 +708,11 @@ pub struct ImageStore {
     /// What is asked for is not in the window yet, but about to be (`Host::pictures_ahead`): it is given the room and the
     /// decoders the pictures seen leave, and gives them back as soon as one needs them.
     pub ahead: bool,
-    /// The page's frames are given one by one (froglight's give_frames.rs): more of its pictures may be made ready ahead
-    /// (`AHEAD_BYTES_GIVEN`).
+    /// The page's frames are given one by one (froglight's give_frames.rs).
     pub frames_given: bool,
+    /// The bytes of pictures asked for ahead and not drawn yet that the page may have at once: `AHEAD_BYTES`, or what a film's maker
+    /// lets it have.
+    pub ahead_bytes: u64,
     /// The pictures asked for ahead by the page's scripts and not come yet (`want`).
     wanted: VecDeque<String>,
     /// Where photographs are opened for the card to read (None: in this process's memory, then copied to the card).
@@ -874,8 +878,6 @@ impl Decoding {
 
 /// The bytes of pictures asked for ahead and not drawn yet that a page may have at once: the next ones wait their turn.
 pub const AHEAD_BYTES: u64 = 64 << 20;
-/// The same for a page whose frames are given one by one: a film's next seconds.
-pub const AHEAD_BYTES_GIVEN: u64 = 256 << 20;
 /// How long a picture asked for ahead is kept while nothing draws it; and while nothing does and others wait for its room.
 const UNDRAWN: std::time::Duration = std::time::Duration::from_secs(20);
 const UNDRAWN_BEFORE_OTHERS: std::time::Duration = std::time::Duration::from_secs(1);
@@ -928,14 +930,15 @@ fn off_the_board(board: &mut dyn Board) -> Vec<u8> {
 pub trait Boards: Send + Sync {
     /// One of this size, nobody else's until it is dropped; None when there is none to be had.
     fn take(&self, width: u32, height: u32) -> Option<Box<dyn Board>>;
-    /// The texture that shows one, made on the thread that draws; 0 for none.
-    fn texture(&self, board: &dyn Board) -> u32;
+    /// The texture that shows one, made on the thread that draws the first time and kept with it; 0 for none.
+    fn texture(&self, board: &mut dyn Board) -> u32;
 }
 
 pub trait Board: Send {
     fn size(&self) -> (u32, u32);
-    /// What names its memory to `Boards::texture`.
+    /// What names its memory to `Boards::texture`, and the texture it has since (0: none yet).
     fn handle(&self) -> u64;
+    fn texture(&mut self) -> &mut u32;
     /// Its rows, the first the picture's highest, and how many bytes after it the next begins: blue, green, red, alpha. Whether
     /// `write` wrote them.
     fn write(&mut self, write: &mut dyn FnMut(&mut [u8], usize) -> bool) -> bool;
@@ -1155,6 +1158,7 @@ impl ImageStore {
             most_raster_pixels: PAGE_TEXTURE_PIXELS,
             ahead: false,
             frames_given: false,
+            ahead_bytes: AHEAD_BYTES,
             wanted: VecDeque::new(),
             boards: None,
             shown_boards: Vec::new(),
@@ -2369,7 +2373,7 @@ impl ImageStore {
             return None;
         }
         // (Its corners cut in its pixels, or a card that shows none of it: copied out of it.)
-        let shown = board.as_deref().filter(|_| rounded.is_none()).and_then(|b| Some(self.boards.as_ref()?.texture(b)).filter(|&t| t != 0));
+        let shown = board.as_deref_mut().filter(|_| rounded.is_none()).and_then(|b| Some(self.boards.as_ref()?.texture(b)).filter(|&t| t != 0));
         if shown.is_none() && let Some(mut b) = board.take() {
             rgba = off_the_board(&mut *b);
         }
@@ -2752,11 +2756,15 @@ impl ImageStore {
         !self.wanted.is_empty()
     }
 
-    /// The pictures asked for ahead begun, as far as there is room for them (`AHEAD_BYTES`, `AHEAD_BYTES_GIVEN`) and a worker; those that came since
+    /// The pictures asked for ahead begun, as far as there is room for them (`ahead_bytes`) and a worker; those that came since
     /// the last time, true when they can be drawn without waiting.
     pub fn wanted_came(&mut self) -> Vec<(String, bool)> {
         let mut out = Vec::new();
         let mut held: u64 = self.decoding.iter().filter(|(_, d)| d.ahead).filter_map(|(a, _)| self.raster_size(a)).map(|(w, h)| u64::from(w) * u64::from(h) * 4).sum();
+        // (A film's picture that shows five photographs weighs 50 MB: as many bytes ahead as are shown now, when that is more than it
+        // was given, or the next picture's were begun once this one was drawn.)
+        let shown: u64 = if self.frames_given { self.shown_boards.iter().map(|(_, b)| b.size()).map(|(w, h)| u64::from(w) * u64::from(h) * 4).sum() } else { 0 };
+        let most = self.ahead_bytes.max(shown.min(4 * self.ahead_bytes));
         let mut still = VecDeque::new();
         while let Some(address) = self.wanted.pop_front() {
             // (On the card already, at whatever size.)
@@ -2783,7 +2791,6 @@ impl ImageStore {
                 continue;
             };
             let bytes = u64::from(w) * u64::from(h) * 4;
-            let most = if self.frames_given { AHEAD_BYTES_GIVEN } else { AHEAD_BYTES };
             // (Those asked for and told of, which nothing drew since, give their room: a page that has a hundred photographs
             // decoded before it shows the first waited twenty seconds for the last. Drawn later, one is decoded again.)
             while held > 0 && held + bytes > most {
@@ -2805,6 +2812,11 @@ impl ImageStore {
         }
         self.wanted = still;
         out
+    }
+
+    /// Whether a texture is a board's, which keeps it for its next picture: not the host's to delete.
+    pub fn is_of_a_board(&self, texture: u32) -> bool {
+        self.shown_boards.iter().any(|(t, _)| *t == texture)
     }
 
     /// The boards no texture of the store shows any more: the host's to keep until its card has drawn the frames that did.
