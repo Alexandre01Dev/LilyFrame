@@ -84,7 +84,9 @@ const char *lfjs_engine_version(void);
  */
 const char *lfjs_source_stamp(void);
 
-/* A new world (memory_limit, stack_size in bytes, 0: QuickJS's defaults); NULL when it cannot start. */
+/* A new world (memory_limit, stack_size in bytes, 0: QuickJS's defaults); NULL when it cannot start. memory_limit is where its script is
+ * stopped, not the most it ever takes: V8's heap is looked at every 20 milliseconds, and a burst between two looks may reach three times
+ * the limit, one object that asks for much at once a gigabyte more, before the script ends and it is given back. */
 lfjs *lfjs_new(lfjs_host host, void *user, size_t memory_limit, size_t stack_size, uint32_t flags);
 void lfjs_free(lfjs *js);
 

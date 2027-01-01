@@ -461,14 +461,15 @@ unsafe extern "C" fn near_heap_limit(data: *mut c_void, current: usize, _initial
     // SAFETY: as above; V8 calls this on the world's thread.
     let w = unsafe { &mut *(data as *mut World) };
     let for_a_buffer = w.buffers.as_ref().is_some_and(|b| b.refused.swap(false, Ordering::Relaxed));
-    // A site's grant raised the world's limit past the heap's, which the isolate was made with (memory.rs): the heap
-    // grows to it, and the script goes on (the family's checks stop it past the limit). To more than it already holds:
-    // V8 asks once, then ends the process if the heap is still over (a young large object is made whatever the limit,
-    // and counts from the first full collection; the isolate's own limit starts a few MB under the world's).
+    // The heap's own limit is under the world's (it starts a few MB under it; a site's grant raised the world's, memory.rs), which
+    // the script has not passed: it goes on, and the world's own check stops it past its limit (`check_memory`, every 20 ms). With
+    // room for what it asks for now, three times the limit (said where the limit is, lfjs_new): V8 asks once, then ends the process if
+    // that is not enough. One object may ask for twice what it has: the table of a Map or of an object of many names, which doubles,
+    // the old one kept meanwhile (a page of 64 MB ended its program so, twelve times of eighteen).
     if !for_a_buffer && current < w.memory_limit && w.locker.is_some() {
         let heap = isolate_of(w).get_heap_statistics();
         if heap.used_heap_size() < w.memory_limit {
-            return w.memory_limit.max(heap.total_heap_size().saturating_add(1 << 20));
+            return w.memory_limit.saturating_mul(3).max(heap.total_heap_size().saturating_add(1 << 20));
         }
     }
     if for_a_buffer {
