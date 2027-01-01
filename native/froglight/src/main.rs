@@ -6880,6 +6880,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         // The pictures its scripts ask for ahead (`img.decode()`): decoded by the store that draws them, the scripts told when they
         // are there.
         view.settles_pictures = true;
+        // (To be measured beside the other way: FROGLIGHT_FILM_TEXT=still.)
+        if giving && view.film.is_none() && std::env::var_os("FROGLIGHT_FILM_TEXT").is_none_or(|v| v != "still") {
+            view.film = Some(Instant::now());
+        }
         for (name, address) in view.take_wanted_pictures() {
             host.images.want(address.clone());
             wanted_names.push((address, name));

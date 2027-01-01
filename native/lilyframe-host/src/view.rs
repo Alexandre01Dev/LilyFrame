@@ -866,6 +866,9 @@ pub struct View {
     /// The host tells the page's scripts when a picture they ask for ahead is there (`img.decode()`): `take_wanted_pictures`
     /// each turn, then `Scripts::pictures_decoded`.
     pub settles_pictures: bool,
+    /// The page's frames are a film's, its clock led: a text whose size moves is drawn as in a window (`moving_raster`), its time
+    /// the film's, counted from this moment. (A capture's frames are each of a page that stands still.)
+    pub film: Option<Instant>,
     /// The pictures asked for so since the last turn: what the page's scripts call each, and the address it is drawn by.
     pub(crate) wanted_pictures: Vec<(String, String)>,
     /// The main document's title as its scripts say it (the JS bridge's `title`), for the window's title.
@@ -1706,7 +1709,7 @@ impl View {
         #[rustfmt::skip]
         let View {
             // Who the page is, and what it may: its origin, who it asks as, its sandbox, what the user granted it, the caps it shares.
-            origin, asker, sandboxed, opens_pages, settles_pictures, wanted_pictures, froglet_worlds, math_budget, math_budget_key, media_wanted,
+            origin, asker, sandboxed, opens_pages, settles_pictures, film, wanted_pictures, froglet_worlds, math_budget, math_budget_key, media_wanted,
             // Its place among the pages around it and its iframes, what each is told of the others, their messages.
             parent_origin, ancestors, within, framed, referrer, frame_withheld, frame_place, top_view, drawn_left, siblings, outer, far, goes, joint, frames_went,
             frame_list,
@@ -1757,7 +1760,7 @@ impl View {
         self.rasters_went(gone.0.into_iter().chain(gone.1).chain(gone.2), frames);
         self.gradients_waited = gradients_waited.given_back();
         (self.origin, self.asker, self.sandboxed, self.opens_pages) = (origin, asker, sandboxed, opens_pages);
-        (self.settles_pictures, self.wanted_pictures) = (settles_pictures, wanted_pictures);
+        (self.settles_pictures, self.film, self.wanted_pictures) = (settles_pictures, film, wanted_pictures);
         self.froglet_worlds = froglet_worlds;
         (self.math_budget, self.math_budget_key) = (math_budget, math_budget_key);
         (self.full_said, self.says) = (full_said, says);
@@ -2351,6 +2354,7 @@ impl View {
             app_window: None,
             opens_pages: false,
             settles_pictures: false,
+            film: None,
             wanted_pictures: Vec::new(),
             document_title: None,
             document_icons: None,
@@ -9205,7 +9209,7 @@ impl View {
     /// drawn again so a tenth of a second later. (A capture's frames are each drawn as if the page stood still.)
     fn moving_raster(&mut self, owner: usize, drawn: f32) -> Option<f32> {
         let scale = self.pixel_ratio * self.pinch.raster_scale();
-        if self.motion_virtual_clock || self.motion_clock.is_some() || !(scale > 0.0) {
+        if self.text_time().is_none() || !(scale > 0.0) {
             return None;
         }
         let until = self.size_moves(owner as u64, drawn.to_bits())?;
@@ -9217,12 +9221,18 @@ impl View {
         Some(moving_step(physical) / scale)
     }
 
+    /// The moment a moving size is counted from; None where each frame is drawn as if the page stood still.
+    fn text_time(&self) -> Option<Instant> {
+        if !self.motion_virtual_clock && self.motion_clock.is_none() {
+            return Some(Instant::now());
+        }
+        self.film.map(|since| since + std::time::Duration::from_secs_f64(self.motion_now().max(0.0) / 1000.0))
+    }
+
     /// Until when the size of what `owner` shows counts as moving, `bits` that size as it is drawn now; None for one that
     /// stands still.
     fn size_moves(&mut self, owner: u64, bits: u32) -> Option<Instant> {
-        if self.motion_virtual_clock || self.motion_clock.is_some() {
-            return None;
-        }
+        let now = self.text_time()?;
         let frame = self.frames;
         if self.moving_texts.len() > 512 {
             self.moving_texts.retain(|_, text| frame.saturating_sub(text.frame) <= 30);
@@ -9232,11 +9242,11 @@ impl View {
         if frame.saturating_sub(text.frame) > 30 {
             text.until = None;
         } else if text.drawn != bits {
-            text.until = Some(Instant::now() + MOVING_TEXT_FOR);
+            text.until = Some(now + MOVING_TEXT_FOR);
         }
         (text.drawn, text.frame) = (bits, frame);
         let until = text.until?;
-        if Instant::now() >= until {
+        if now >= until {
             text.until = None;
             return None;
         }
