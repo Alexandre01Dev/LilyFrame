@@ -42,10 +42,24 @@ lilyframe_embed = { path = "../lilyframe-embed", optional = true }
 libc = "0.2"
 
 [profile.release]
-opt-level = "z"
+opt-level = 3
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
+
+# (The program itself at 3: with lto = "fat" its level is the one the whole program's loops are given their wide registers by. What
+# lays out, styles and paints at "s", the rest for size: as quick as all at 3, and 3 MB lighter. SPEC.md, 2027-01-01.)
+[profile.release.package."*"]
+opt-level = "z"
+
+[profile.release.package.lilyframe_ui]
+opt-level = "s"
+
+[profile.release.package.lilyframe_compiler]
+opt-level = "s"
+
+[profile.release.package.lilyframe_host]
+opt-level = "s"
 
 # (Its photographs: built for size, the reader takes twice as long. SPEC.md, 2027-01-01.)
 [profile.release.package.lilyframe_jpeg]
