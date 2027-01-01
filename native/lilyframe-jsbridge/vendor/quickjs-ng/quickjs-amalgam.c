@@ -12616,6 +12616,34 @@ JSValue JS_DupValueRT(JSRuntime *rt, JSValueConst v)
     return js_dup(v);
 }
 
+/* LilyFrame (a collection before the limit): when the next collection comes, `size` bytes left by the last. Half as much again,
+   as upstream, but no further than three quarters of the room under the world's limit: past it, no collection ever came, and a
+   world that had once held two thirds of its memory was refused each allocation from then on, all it held being garbage. */
+static size_t lily_next_collection(size_t size, size_t limit)
+{
+    size_t next = size + (size >> 1);
+    if (limit != 0 && limit != (size_t)-1) {
+        size_t room = limit > size ? limit - size : 0;
+        size_t most = size + room / 4 * 3;
+        /* (Not at each object, where little is left: a refusal brings the next one, JS_ThrowOutOfMemory.) */
+        if (most < size + limit / 64)
+            most = size + limit / 64;
+        if (next > most)
+            next = most;
+    }
+    return next;
+}
+
+/* The same: a large buffer the limit would refuse has what is garbage collected first. */
+static void lily_collect_for(JSRuntime *rt, uint64_t size)
+{
+    size_t held = rt->malloc_state.malloc_size, limit = rt->malloc_state.malloc_limit;
+    if (limit != 0 && limit != (size_t)-1 && held + size > limit && size < limit) {
+        JS_RunGC(rt);
+        rt->malloc_gc_threshold = lily_next_collection(rt->malloc_state.malloc_size, limit);
+    }
+}
+
 static void js_trigger_gc(JSRuntime *rt, size_t size)
 {
     bool force_gc;
@@ -12632,8 +12660,7 @@ static void js_trigger_gc(JSRuntime *rt, size_t size)
         }
 #endif
         JS_RunGC(rt);
-        rt->malloc_gc_threshold = rt->malloc_state.malloc_size +
-            (rt->malloc_state.malloc_size >> 1);
+        rt->malloc_gc_threshold = lily_next_collection(rt->malloc_state.malloc_size, rt->malloc_state.malloc_limit);
     }
 }
 
@@ -19631,6 +19658,8 @@ JSValue JS_ThrowOutOfMemory(JSContext *ctx)
         rt->in_out_of_memory = true;
         JS_ThrowInternalError(ctx, "out of memory");
         rt->in_out_of_memory = false;
+        /* LilyFrame (a collection before the limit): at the next object. */
+        rt->malloc_gc_threshold = 0;
     }
     return JS_EXCEPTION;
 }
@@ -72075,6 +72104,8 @@ static JSValue js_array_buffer_constructor3(JSContext *ctx,
                                      "resizable ArrayBuffers require a "
                                      "realloc function");
     }
+    if (alloc_flag)
+        lily_collect_for(rt, len);
     obj = js_create_from_ctor(ctx, new_target, class_id);
     if (JS_IsException(obj))
         return obj;

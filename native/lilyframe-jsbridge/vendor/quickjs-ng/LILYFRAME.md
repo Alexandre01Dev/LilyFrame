@@ -96,3 +96,17 @@ The window of an iframe is such a Proxy (`location`, 086-frames.js). Bellard's Q
 `JS_LilyMallocSize` (and in `quickjs-bellard/quickjs.c`): `JSMemoryUsage`'s `malloc_size` alone. `JS_ComputeMemoryUsage`
 goes through every object to say the rest, and a window with a memory budget asks for this one number twice a second.
 Test: `what_a_world_uses_is_said_without_going_through_it` (`src/tests.rs`).
+
+## A collection before the limit (2027-01-01)
+
+Comments marked `LilyFrame (a collection before the limit)`, and in `quickjs-bellard/quickjs.c`. Tests:
+`a_page_that_holds_much_still_has_its_garbage_collected`, `what_is_refused_has_the_garbage_collected`
+(`src/tests/memory_grant.rs`).
+
+Upstream collects again once the heap is half as large again as the last collection left it, whatever the limit
+`JS_SetMemoryLimit` gave. Under a limit of 64 MB, a world of which a collection had left 43 MB or more had its next one past
+the limit: it never came, and from the day its garbage filled the rest each allocation was refused, for good.
+
+- `lily_next_collection`: no further than three quarters of the room that is left.
+- `JS_ThrowOutOfMemory`: after a refusal, the next object collects.
+- `lily_collect_for`: a buffer that would pass the limit has the garbage collected first.
