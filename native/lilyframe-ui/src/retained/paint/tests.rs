@@ -26751,6 +26751,7 @@ mod crossing;
 mod tab_stops;
 
 /// What a line broken at a soft hyphen ends with.
+mod few_styles;
 mod hyphen_strings;
 
 /// Letters that kern across an inline box's edge.
