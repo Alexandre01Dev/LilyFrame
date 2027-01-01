@@ -1674,23 +1674,55 @@ pub fn read_image(address: &str) -> Option<Vec<u8>> {
 /// The largest image file read.
 pub const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 
-/// The first `count` bytes of an image and its whole length: enough to read its header without reading the file (a
-/// data: URL is its bytes already: all of them). None for a file that is not there or past `MAX_IMAGE_BYTES`.
+/// The first `count` bytes of an image (`image_head`: fewer when they are enough) and its whole length: enough to read its header
+/// without reading the file (a data: URL is its bytes already: all of them). None for a file that is not there or past `MAX_IMAGE_BYTES`.
 pub fn read_image_head(address: &str, count: usize) -> Option<(Vec<u8>, u64)> {
     if is_data_url(address) {
         let bytes = read_image(address)?;
         let length = bytes.len() as u64;
         return Some((bytes, length));
     }
-    use std::io::Read;
-    let file = crate::held::open(address).ok()?;
+    let mut file = crate::held::open(address).ok()?;
     let length = file.length().ok()?;
     if length > MAX_IMAGE_BYTES {
         return None;
     }
-    let mut head = Vec::new();
-    file.take(count as u64).read_to_end(&mut head).ok()?;
-    Some((head, length))
+    Some((image_head(&mut file, count).ok()?, length))
+}
+
+/// The first `count` bytes of an image's file, or the first 4 KB alone when they say what those would of its size and of how it is
+/// turned: a JPEG's do, whose Exif is before its frame header, and its frame header before its tables' end. (Most of a page's
+/// photographs; each was read by 64 KB, three times, on the thread that runs the page.)
+pub fn image_head(file: &mut impl std::io::Read, count: usize) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut head = Vec::with_capacity(FIRST);
+    file.by_ref().take(count.min(FIRST) as u64).read_to_end(&mut head)?;
+    if head.len() == FIRST && count > FIRST && !says_its_frame(&head) {
+        file.take((count - FIRST) as u64).read_to_end(&mut head)?;
+    }
+    Ok(head)
+}
+
+const FIRST: usize = 4096;
+
+/// Whether these first bytes of a file are a JPEG's with its frame header whole among them.
+fn says_its_frame(d: &[u8]) -> bool {
+    if !d.starts_with(&[0xFF, 0xD8]) {
+        return false;
+    }
+    let mut i = 2;
+    while let Some(&[0xFF, marker, high, low]) = d.get(i..i + 4) {
+        if marker == 0xFF {
+            i += 1;
+            continue;
+        }
+        let end = i + 2 + usize::from(u16::from_be_bytes([high, low]));
+        if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+            return end <= d.len();
+        }
+        i = end;
+    }
+    false
 }
 
 /// `count` bytes of an image from `at` (fewer at its end), `MAX_IMAGE_BYTES` at most: a part of it `read_image_head` did
@@ -4454,6 +4486,21 @@ mod native_within_tests {
 
     /// On Windows a native path is in Windows' form already: case folded, as the system folds it.
     #[cfg(windows)]
+    #[test]
+    fn a_jpegs_first_bytes_are_enough_when_they_say_its_frame() {
+        let segment = |marker: u8, body: usize| [&[0xFF, marker][..], &(body as u16 + 2).to_be_bytes(), &vec![0; body]].concat();
+        let file = |exif: usize| [vec![0xFF, 0xD8], segment(0xE1, exif), segment(0xC0, 15), vec![7; 200_000]].concat();
+        // (Its frame header whole in them, cut by their end, past them: read as far as was asked.)
+        for (exif, read) in [(100, 4096), (4096 - 2 - 4 - 19, 4096), (4096 - 2 - 4 - 18, 65536), (30_000, 65536)] {
+            let bytes = file(exif);
+            let head = super::image_head(&mut &bytes[..], 65536).unwrap();
+            assert!(head.len() == read && bytes.starts_with(&head), "{exif}: {}", head.len());
+        }
+        assert_eq!(super::image_head(&mut &file(100)[..50], 65536).unwrap().len(), 50);
+        assert_eq!(super::image_head(&mut &file(30_000)[..], 20_000).unwrap().len(), 20_000);
+        assert_eq!(super::image_head(&mut &[b"\x89PNG\r\n\x1a\n".as_slice(), &[0; 9000]].concat()[..], 65536).unwrap().len(), 9008);
+    }
+
     #[test]
     fn on_windows_case_is_folded() {
         let base = base("windows");
