@@ -227,6 +227,37 @@ fn a_large_gradient_that_moves_is_drawn_at_each_frame() {
     }
 }
 
+/// A light that only goes from one place to another is made once, not at each pixel it goes; at rest it is dithered for its place.
+#[test]
+fn a_large_gradient_that_goes_elsewhere_is_not_made_again() {
+    for waited_for in [false, true] {
+        let style = "<!doctype html><style>body{margin:0;height:720px}#a{width:400px;height:400px;background:radial-gradient(closest-side,rgb(7,9,9),teal)}</style><div id=a></div>";
+        let mut page = Page::new("elsewhere", style);
+        page.host.images.waited_for = waited_for;
+        let a = page.id("a");
+        for _ in 0..200 {
+            page.frame();
+            if page.drawn().iter().any(|(name, pixels)| name.contains("gradient") && *pixels == 400 * 400) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let before = page.host.made;
+        for n in 1..60 {
+            page.apply(vec![Record::Attr { i: a, n: "style".into(), v: Some(format!("transform:translate({n}px,{}px)", 2 * n)) }]);
+            page.frame();
+            assert!(page.drawn().iter().any(|(name, pixels)| name.contains("gradient") && *pixels == 400 * 400), "{waited_for}, frame {n}: {:?}", page.drawn());
+        }
+        println!("waited for {waited_for}: {} pictures made in 59 frames; {:?}", page.host.made - before, page.drawn());
+        assert!(page.host.made - before <= 1, "waited for {waited_for}: {} pictures made", page.host.made - before);
+        for _ in 0..40 {
+            page.frame();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(page.host.made - before <= 2, "waited for {waited_for}, at rest: {} pictures made", page.host.made - before);
+    }
+}
+
 /// A picture taken, or a film drawn picture by picture: each has its gradients whole, the first as the others, and none is waited for.
 #[test]
 fn a_picture_that_is_waited_for_has_its_gradients_whole() {

@@ -13,6 +13,17 @@ pub(crate) struct Moving {
     frame: u64,
     asked: u64,
     before: u64,
+    /// The dithered ones, by node (`carried`).
+    placed: HashMap<usize, Vec<Placed>>,
+}
+
+/// A gradient that is dithered by its place on the page (`view.rs`, its key's last part): the raster it has, the one its place asks for,
+/// and the frame in which that was last another.
+struct Placed {
+    place: u32,
+    made: String,
+    asked: String,
+    moved: u64,
 }
 
 struct Layer {
@@ -66,6 +77,37 @@ impl Moving {
         Some((own / pixels as f64).sqrt())
     }
 
+    /// How many frames after its last move a gradient has the dither of its place.
+    const REST: u64 = 8;
+
+    /// The raster the layer `place` of the node `n` goes on showing in the frame `frame` in place of `key`, which is the same gradient, as
+    /// large, dithered for where it is now: one that moves keeps the dither it was made with, a level at most, which nobody sees of
+    /// what moves. (Made again at each pixel it went, a light of 900 by 900 took all the cores for 6 ms of each frame.) None: `key`.
+    pub fn carried(&mut self, n: usize, place: u32, key: &str, frame: u64) -> Option<String> {
+        let alike = |a: &str, b: &str| a.rsplit_once('|').map(|k| k.0) == b.rsplit_once('|').map(|k| k.0);
+        let of = self.placed.entry(n).or_default();
+        let Some(it) = of.iter_mut().find(|p| p.place == place) else {
+            of.push(Placed { place, made: key.to_owned(), asked: key.to_owned(), moved: 0 });
+            return None;
+        };
+        if !alike(&it.made, key) {
+            (it.made, it.asked, it.moved) = (key.to_owned(), key.to_owned(), 0);
+            return None;
+        }
+        if it.asked != key {
+            key.clone_into(&mut it.asked);
+            it.moved = frame;
+        }
+        if it.made == key {
+            return None;
+        }
+        if frame.saturating_sub(it.moved) < Self::REST {
+            return Some(it.made.clone());
+        }
+        key.clone_into(&mut it.made);
+        None
+    }
+
     /// Notes what a layer shows. Gives what it showed before, when it is one of many that go by: nothing will show that one again.
     pub fn shows(&mut self, n: usize, place: u32, tracked: &str, raster: &str) -> Option<(String, String)> {
         let layer = self.of.get_mut(&n)?.iter_mut().find(|l| l.place == place)?;
@@ -82,7 +124,8 @@ impl Moving {
 
     /// The nodes moved: `place` says where each is now, if it still is.
     pub fn remap(&mut self, place: impl Fn(usize) -> Option<usize>) {
-        super::remap_in_place(&mut self.of, place);
+        super::remap_in_place(&mut self.of, &place);
+        super::remap_in_place(&mut self.placed, place);
     }
 }
 
@@ -113,6 +156,25 @@ mod tests {
         assert!(moving.smaller(3, 1, "c", 90_000, 11, 1 << 20).is_some());
         std::thread::sleep(Moving::STILL);
         assert_eq!(moving.smaller(3, 1, "c", 90_000, 12, 1 << 20), None);
+    }
+
+    #[test]
+    fn one_that_goes_elsewhere_keeps_its_dither_until_it_rests() {
+        let mut moving = Moving::default();
+        let at = |x: u32| format!("light|900x900|900x900|dF{x}.-1.0,3.-1.0");
+        assert_eq!(moving.carried(3, 0, &at(1), 1), None);
+        assert_eq!(moving.carried(3, 0, &at(1), 2), None);
+        for frame in 3..40 {
+            assert_eq!(moving.carried(3, 0, &at(frame), u64::from(frame)), Some(at(1)), "{frame}");
+        }
+        // It stands still: as it was for a few frames, then dithered for where it is, and so it stays.
+        assert_eq!(moving.carried(3, 0, &at(39), 39 + Moving::REST - 1), Some(at(1)));
+        assert_eq!(moving.carried(3, 0, &at(39), 39 + Moving::REST), None);
+        assert_eq!(moving.carried(3, 0, &at(39), 200), None);
+        // Another light, or another size of it, is made.
+        assert_eq!(moving.carried(3, 0, "light|901x900|901x900|dF4.-1.0,3.-1.0", 201), None);
+        moving.remap(|n| (n == 3).then_some(4));
+        assert_eq!(moving.carried(4, 0, "light|901x900|901x900|dF5.-1.0,3.-1.0", 202).as_deref(), Some("light|901x900|901x900|dF4.-1.0,3.-1.0"));
     }
 
     #[test]

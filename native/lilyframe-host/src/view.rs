@@ -8499,6 +8499,14 @@ impl View {
                     }
                 }
                 key = format!("{}|{pw}x{ph}|{}x{}{phase}", image.address, css.0, css.1);
+                if dither.is_some()
+                    && (band, by_bands) == (0, false)
+                    && let Some(made) = self.gradients_moving.carried(n, moving::place(layer, mask), &key, self.frames)
+                {
+                    (key, dither, stays) = (made, None, false);
+                    // (Dithered for where it is, once it rests.)
+                    self.rasters_pending = true;
+                }
                 if by_bands {
                     stays = false;
                     list.push_clip(clip);
