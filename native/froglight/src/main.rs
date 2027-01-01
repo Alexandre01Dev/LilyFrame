@@ -4062,13 +4062,15 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         Some(to) => Some(give_frames::Giver::open(to)?),
         None => None,
     };
+    // (Its words were read when the link was opened.)
     #[cfg(target_os = "macos")]
-    if giver.is_some() {
+    let share = args.give_frames.as_deref().and_then(|arg| give_frames::Share::of(arg).ok());
+    #[cfg(target_os = "macos")]
+    if let Some(share) = share.filter(|_| giver.is_some()) {
         // (The film waits for its pictures, and nothing else of this process works meanwhile: as many at once as there are
-        // cores.)
-        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
-        lilyframe_host::images::decode_at_once(cores);
-        lilyframe_host::decode::keep_buffers(cores);
+        // cores, or as it was given of them.)
+        lilyframe_host::images::decode_at_once(share.cores);
+        lilyframe_host::decode::keep_buffers(share.cores);
     }
     let giving = args.give_frames.is_some();
     // An Electron window: its views' pages that run in page hosts shown over its page, from the surfaces they share with
@@ -4136,6 +4138,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let mut host = host::EngineHost::new(e, window, scale, ImageStore::new(std::mem::take(&mut opened.images)));
     host.images.displayed = args.images_displayed;
     host.images.frames_given = giving;
+    #[cfg(target_os = "macos")]
+    if let Some(share) = share {
+        host.images.ahead_bytes = share.ahead << 20;
+    }
     #[cfg(target_os = "macos")]
     let mut resting = boards::Resting::default();
     #[cfg(target_os = "macos")]

@@ -706,9 +706,11 @@ pub struct ImageStore {
     /// What is asked for is not in the window yet, but about to be (`Host::pictures_ahead`): it is given the room and the
     /// decoders the pictures seen leave, and gives them back as soon as one needs them.
     pub ahead: bool,
-    /// The page's frames are given one by one (froglight's give_frames.rs): more of its pictures may be made ready ahead
-    /// (`AHEAD_BYTES_GIVEN`).
+    /// The page's frames are given one by one (froglight's give_frames.rs).
     pub frames_given: bool,
+    /// The bytes of pictures asked for ahead and not drawn yet that the page may have at once: `AHEAD_BYTES`, or what a film's maker
+    /// lets it have.
+    pub ahead_bytes: u64,
     /// The pictures asked for ahead by the page's scripts and not come yet (`want`).
     wanted: VecDeque<String>,
     /// Where photographs are opened for the card to read (None: in this process's memory, then copied to the card).
@@ -874,8 +876,6 @@ impl Decoding {
 
 /// The bytes of pictures asked for ahead and not drawn yet that a page may have at once: the next ones wait their turn.
 pub const AHEAD_BYTES: u64 = 64 << 20;
-/// The same for a page whose frames are given one by one: a film's next seconds.
-pub const AHEAD_BYTES_GIVEN: u64 = 256 << 20;
 /// How long a picture asked for ahead is kept while nothing draws it; and while nothing does and others wait for its room.
 const UNDRAWN: std::time::Duration = std::time::Duration::from_secs(20);
 const UNDRAWN_BEFORE_OTHERS: std::time::Duration = std::time::Duration::from_secs(1);
@@ -1155,6 +1155,7 @@ impl ImageStore {
             most_raster_pixels: PAGE_TEXTURE_PIXELS,
             ahead: false,
             frames_given: false,
+            ahead_bytes: AHEAD_BYTES,
             wanted: VecDeque::new(),
             boards: None,
             shown_boards: Vec::new(),
@@ -2752,7 +2753,7 @@ impl ImageStore {
         !self.wanted.is_empty()
     }
 
-    /// The pictures asked for ahead begun, as far as there is room for them (`AHEAD_BYTES`, `AHEAD_BYTES_GIVEN`) and a worker; those that came since
+    /// The pictures asked for ahead begun, as far as there is room for them (`ahead_bytes`) and a worker; those that came since
     /// the last time, true when they can be drawn without waiting.
     pub fn wanted_came(&mut self) -> Vec<(String, bool)> {
         let mut out = Vec::new();
@@ -2783,7 +2784,7 @@ impl ImageStore {
                 continue;
             };
             let bytes = u64::from(w) * u64::from(h) * 4;
-            let most = if self.frames_given { AHEAD_BYTES_GIVEN } else { AHEAD_BYTES };
+            let most = self.ahead_bytes;
             // (Those asked for and told of, which nothing drew since, give their room: a page that has a hundred photographs
             // decoded before it shows the first waited twenty seconds for the last. Drawn later, one is decoded again.)
             while held > 0 && held + bytes > most {
