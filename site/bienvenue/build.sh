@@ -20,7 +20,9 @@ if [ "${2:-web}" = native ]; then
   printf 'project visit {\n    include std\n    sources = "ui"\n    site    = "dist"\n    public  = "public"\n    app { title = "Welcome to LilyFrame" }\n}\n' > "$out/project.pad"
   # (the sheets are written anew each time: tools/first-only.py must see them whole)
   for f in "$out"/ui/*.moss; do rm -f "$out/dist/$(basename "$f" .moss).css"; done
-  (cd "$out" && "${FROG:-frog}" build --lib ui/app.fletx --shared ${DEV:+--dev}); out="$out/dist"; python3 "$here/tools/first-only.py" "$out/app.html"
+  # (A frog without std.webgl for native pages only warns, FLETC1502: the window would open on a black page, without a sound.)
+  said="$stage/said"; (cd "$out" && "${FROG:-frog}" build --lib ui/app.fletx --shared ${DEV:+--dev}) > "$said" 2>&1 || { cat "$said" >&2; exit 1; }; cat "$said"
+  if grep -q 'FLETC1502.*std\.webgl' "$said"; then echo "build.sh: this frog cannot draw with WebGL in a native page: give FROG=<path> one that has it" >&2; exit 1; fi; out="$out/dist"; python3 "$here/tools/first-only.py" "$out/app.html"
 else
   (cd "$stage" && "${FROG:-frog}" build --target web . -o "$out"); python3 "$here/tools/first-only.py" "$out/index.html"
 fi
