@@ -193,6 +193,12 @@ impl<'a> Floats<'a> {
             .chain(&all[rest..])
     }
 
+    /// Whether each ends above `top`, no letter among them.
+    pub(super) fn ended(self, top: f64) -> bool {
+        let over = |bottom: f64| !(bottom <= top);
+        !self.those(|block| over(block.bottom) || block.letters).any(|float| over(float.bottom) || float.letter)
+    }
+
     /// The most of what `one` gives of each and `block` of a block; None when all are nothing (minus infinity).
     fn most(self, block: impl Fn(&Block) -> f64, one: impl Fn(&Exclusion) -> f64) -> Option<f64> {
         let known = std::cell::Cell::new(f64::NEG_INFINITY);
