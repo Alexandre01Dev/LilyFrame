@@ -1240,6 +1240,17 @@ impl DrawList {
         self.items.last_mut()
     }
 
+    /// An item that draws `shape`. (It names its shape once it is added: that may open the mask of an oval clip, a shape itself, which had
+    /// its number. A border or a round box that was the first thing in such a clip was drawn as the mask, a plain ellipse.)
+    fn push_shape(&mut self, rect: Rect, rgba: u32, shape: Shape) -> Option<&mut Item> {
+        self.push(ItemKind::Shape, rect, rgba)?;
+        self.shapes.push(shape);
+        let named = self.shapes.len() as u32;
+        let item = self.items.last_mut()?;
+        item.texture = named;
+        Some(item)
+    }
+
     /// A rectangle, its top corners rounded by `radius` and its bottom ones by `bottom` (`None`: the same).
     pub fn rect(&mut self, rect: Rect, rgba: u32, radius: f32, bottom: Option<f32>) {
         if let Some(item) = self.push(ItemKind::Rect, rect, rgba) {
@@ -1319,11 +1330,8 @@ impl DrawList {
         // (Measured only for what is drawn, within the frame's budget.)
         let arcs = if lines != 0 { crate::rounded::centre_line_corners(widths, rx, ry, self.pixel_scale, &mut self.corner_budget) } else { [0.0; 4] };
         let shape = Shape { rx, ry, widths, arcs, ..Shape::default() };
-        let index = self.shapes.len() as u32 + 1;
-        if let Some(item) = self.push(ItemKind::Shape, rect, rgba) {
-            item.texture = index;
+        if let Some(item) = self.push_shape(rect, rgba, shape) {
             item.thickness = (sides & (0xFFF | BETWEEN_PIXELS)) as f32;
-            self.shapes.push(shape);
         }
     }
 
@@ -1362,11 +1370,7 @@ impl DrawList {
         let clean = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
         let (rx, ry) = (rx.map(clean), ry.map(clean));
         let cut = [cut[0], cut[1], cut[2].max(0.0), cut[3].max(0.0)];
-        let index = self.shapes.len() as u32 + 1;
-        if let Some(item) = self.push(ItemKind::Shape, rect, rgba) {
-            item.texture = index;
-            self.shapes.push(Shape { rx, ry, cut, image: texture, image_rect, image_uv, part, ..Shape::default() });
-        }
+        self.push_shape(rect, rgba, Shape { rx, ry, cut, image: texture, image_rect, image_uv, part, ..Shape::default() });
     }
 
     /// Takes one of the frame's masks (`MAX_ROUNDED_MASKS`, the rounded clips' too) for a mask layer of the caller's own:
@@ -1979,6 +1983,25 @@ mod tests {
 
     /// Where the foot of a letter is drawn for its line's baseline, measured in Chromium 158 on macOS on 2026-12-21
     /// (20 px Arial, screenshots at a device pixel ratio of 1, then of 2).
+    /// In a clip whose corners are ovals, each shape is the one it was added as, not the clip's mask, which opens with the first.
+    #[test]
+    fn a_shape_in_an_oval_clip_keeps_its_own() {
+        let add: [(&str, fn(&mut DrawList)); 2] = [
+            ("ring", |l| l.shape(Rect::new(0.0, 0.0, 180.0, 120.0), 0xFF00_00FF, Shape { rx: [7.0; 4], ry: [5.0; 4], widths: [2.0; 4], ..Shape::default() }, 0)),
+            ("cut", |l| l.cut_shape(Rect::new(0.0, 0.0, 180.0, 120.0), 0xFF00_00FF, [0.0; 4], [9.0, 9.0, 7.0, 7.0], Rect::default(), None)),
+        ];
+        for (name, add) in add {
+            let mut list = DrawList::new();
+            (list.round_shapes, list.cut_shapes) = (true, true);
+            assert!(list.push_rounded_clip_xy(Rect::new(0.0, 0.0, 180.0, 120.0), [90.0; 4], [60.0; 4], 1.0), "{name}");
+            add(&mut list);
+            let item = list.items.iter().rev().find(|i| i.kind == ItemKind::Shape).unwrap();
+            let own = list.shapes[item.texture as usize - 1];
+            assert!(list.shapes.len() == 2 && list.items.iter().any(|i| i.kind == ItemKind::LayerMask), "{name}: the clip's mask, and it");
+            assert!(own.widths[0] == 2.0 || own.cut[2] == 7.0, "{name}: {own:?}");
+        }
+    }
+
     #[test]
     fn what_an_opaque_picture_covers_is_not_drawn() {
         const S: (f32, f32) = (200.0, 100.0);
