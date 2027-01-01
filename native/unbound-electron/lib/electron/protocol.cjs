@@ -1523,8 +1523,9 @@ function refusedIn(ancestors, url, answer) {
   return !!why;
 }
 
-/** The types a module may be of: JavaScript's (the MIME Sniffing standard's), JSON's, CSS's, WebAssembly's. */
-const MODULE_TYPE = /^(?:(?:application|text)\/(?:x-)?(?:java|ecma)script|text\/(?:javascript1\.[0-5]|jscript|livescript|json|css)|application\/(?:wasm|json)|[^/]+\/[^/]+\+json)$/;
+/** The types a module may be of: JavaScript's. (Not those an import may ask for by its attributes, JSON's or CSS's: no engine here reads `with { type }`,
+ *  and the text of one was run as a script's.) */
+const MODULE_TYPE = require('./served-as.cjs').JAVASCRIPT;
 
 /** The file `url` (of a custom scheme) is for a window (`context` as respond's), as its handler says: its path (a
  * spooled one for bytes, with the files of the context's `document`, a folder, or in the mirror every page shares), or
@@ -1560,6 +1561,13 @@ async function resolveToFile(url, context = null, told = {}) {
     toldFailed(answer.url || url, { console: `Failed to load module script: Expected a JavaScript-or-Wasm module script but the server responded with a MIME type of "${type}". Strict MIME type checking is enforced for module scripts per HTML spec.` }, context);
     return null;
   }
+  // (Nor is a script, a worker's or a sheet of the web what says it is something else.)
+  const { originOf } = require('./network.cjs');
+  const other = web && !context.module && require('./served-as.cjs').refusedAs(context.askedAs, answer.url || url, answer.headers, context.quirks && originOf(answer.url || url) === originOf(context.initiator));
+  if (other) {
+    toldFailed(answer.url || url, { console: other.why }, context);
+    if (!other.empty) return null;
+  }
   // (Its page gone meanwhile: written, it would stay.)
   const page = context && context.document;
   if (page && !kept.has(page)) return null;
@@ -1570,13 +1578,14 @@ async function resolveToFile(url, context = null, told = {}) {
   // one all share, the same address asked with the user's cookies would be written over it, and read by the page that was
   // let read only the other.)
   // (So is a picture CORS let through, and one that came with an error: neither is what the address is for the others.)
-  const apart = (answer.cors && underCors(context)) || !well ? documentFolder() : null;
+  const apart = (answer.cors && underCors(context)) || !well || other ? documentFolder() : null;
   const folders = apart && context.webContents && context.webContents._documents;
   if (folders) folders.push(apart);
   // (`context.later`: whoever asks gives it to its window by `giveTo`. Not a font's nor a film's, which the page opens by
   // their names.)
   const later = !!(context && context.later && page && HELD.test(type));
-  return spool(answer.url || url, answer.bytes, { query: subresource, within: apart || filesOf(page), nameless: page && staysOffDisk(answer, context), later });
+  // (A sheet that styles nothing is in a folder of its own: another page's, in quirks mode, has what the address holds.)
+  return spool(answer.url || url, other ? Buffer.alloc(0) : answer.bytes, { query: subresource, within: apart || filesOf(page), nameless: page && staysOffDisk(answer, context), later });
 }
 
 /**
@@ -1634,7 +1643,7 @@ async function loadPage(url, context = {}, options = {}) {
   if (file && isUnwritten(file)) fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   if (file && nameless && options.resourceType !== 'subFrame') unnamed.set(file, null);
   if (!file) return { failed: network.failure('FAILED') };
-  return { file, folder, url: at, status: answer.status, statusText: answer.statusText || '', headers: answer.headers || {}, referrer, posted: !!answer.posted };
+  return { file, folder, url: at, status: answer.status, statusText: answer.statusText || '', headers: answer.headers || {}, referrer, posted: !!answer.posted, quirks: require('./served-as.cjs').inQuirks(answer.bytes) };
 }
 
 /** The page put where one of the web did not answer (Chromium's error page, which Electron leaves empty): nothing at the

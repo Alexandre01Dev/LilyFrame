@@ -658,6 +658,8 @@ pub enum AskedAs {
     Style,
     Script,
     Worker,
+    /// A script that a worker takes in (`importScripts`), which is one by its type alone.
+    Imported,
     Font,
     Video,
     Audio,
@@ -670,6 +672,7 @@ impl AskedAs {
             AskedAs::Style => "style",
             AskedAs::Script => "script",
             AskedAs::Worker => "worker",
+            AskedAs::Imported => "imported",
             AskedAs::Font => "font",
             AskedAs::Video => "video",
             AskedAs::Audio => "audio",

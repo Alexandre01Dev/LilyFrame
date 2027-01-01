@@ -1205,6 +1205,8 @@ class BrowserWindow extends EventEmitter {
       resolvePage(address, {
         webContents: wc,
         resourceType: TYPES[kind],
+        askedAs: kind,
+        quirks: early.quirks,
         initiator: page,
         coming: page,
         referrerPolicy: network().policyFor(null, said) || network().referrerPolicyOf(early.headers),
@@ -1284,6 +1286,7 @@ class BrowserWindow extends EventEmitter {
     // (Its `document.referrer`, and what its answer lets its own requests say of it.)
     wc._referrer = loaded.referrer || '';
     wc._referrerPolicy = network().referrerPolicyOf(loaded.headers);
+    wc._quirks = !!loaded.quirks;
     wc._pagePolicy = '';
     wc._policies = lazy.protocol.policiesHeld(loaded.headers, loaded.url);
     wc._policyText = lazy.protocol.policyText(loaded.headers);
@@ -1876,6 +1879,7 @@ class BrowserWindow extends EventEmitter {
             webContents: wc,
             resourceType: typeAsked(msg),
             askedAs: msg.for,
+            quirks: (frame || wc)._quirks,
             later: true,
             initiator,
             document: (frame && frame._document) || (this._site && this._site.network && wc._documents[0]),
@@ -2045,6 +2049,7 @@ class BrowserWindow extends EventEmitter {
     }
     frame._url = loaded.url;
     frame._referrerPolicy = network().referrerPolicyOf(loaded.headers);
+    frame._quirks = !!loaded.quirks;
     frame._policies = lazy.protocol.policiesHeld(loaded.headers, loaded.url);
     if (wc._askers.size >= MOST_ASKERS) wc._askers.delete(wc._askers.keys().next().value);
     wc._askers.set(frame.routingId, { url: loaded.url, _referrerPolicy: frame._referrerPolicy, opaque: !!frame._opaque });
@@ -3048,7 +3053,7 @@ function viewWindow(view) {
 /** What a file its page names is for, as webRequest names the types: by what asks for it, which the window's host says
  * (`msg.for`, lilyframe-compiler's `site::AskedAs`; a module and a picture have a member of their own), never by how its address
  * ends: a sheet at `/css?family=…` is one, and a script at `/collect.png`. */
-const TYPES = { __proto__: null, style: 'stylesheet', script: 'script', worker: 'script', font: 'font', video: 'media', audio: 'media' };
+const TYPES = { __proto__: null, style: 'stylesheet', script: 'script', worker: 'script', imported: 'script', font: 'font', video: 'media', audio: 'media' };
 function typeAsked(msg) {
   if (msg.document) return 'subFrame';
   if (msg.module) return 'script';

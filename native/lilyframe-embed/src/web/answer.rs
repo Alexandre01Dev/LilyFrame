@@ -28,6 +28,7 @@ mod csp;
 mod fetch;
 #[path = "answer/orb.rs"]
 mod orb;
+mod served;
 #[cfg(test)]
 #[path = "answer/tests.rs"]
 mod tests;
@@ -824,7 +825,7 @@ impl Web {
         let destination = match extension(&url).as_str() {
             _ if module.is_some() => Destination::Script,
             _ if message.get("image").is_some() => Destination::Image,
-            _ if used == Some("script") => Destination::Script,
+            _ if matches!(used, Some("script" | "imported")) => Destination::Script,
             _ if used == Some("worker") => Destination::Worker,
             _ if used == Some("style") => Destination::Style,
             _ if used == Some("font") => Destination::Font,
@@ -843,13 +844,15 @@ impl Web {
         };
         let host = url.host.text();
         let request = Request { fragment, mode, credentials, destination, asker: Some(asker), ..Request::get(url) };
-        self.later(due, host, size, move |web, due| match web.write(number, request, &due.given_up) {
+        let (module, imported) = (module.is_some(), used == Some("imported"));
+        self.later(due, host, size, move |web, due| match web.write(number, request, (module, imported), &due.given_up) {
             Ok(file) => due.answer(&file_answer(&file)),
             Err(why) => due.refuse(&why),
         });
     }
 
-    fn write(&self, number: u64, request: Request, given_up: &AtomicBool) -> Result<PathBuf, String> {
+    /// `module`, `imported`: what more a script is asked as (`served.rs`).
+    fn write(&self, number: u64, request: Request, (module, imported): (bool, bool), given_up: &AtomicBool) -> Result<PathBuf, String> {
         let (mode, destination) = (request.mode, request.destination);
         let answer = fetch::fetch(self, request, given_up)?;
         if !(200..300).contains(&answer.head.status) {
@@ -858,10 +861,22 @@ impl Web {
         if mode == Mode::NoCors && answer.crossed && !fetch::may_be_held(&answer, destination) {
             return Err(format!("{}: another site's document or data, not what the page asked for", answer.url.href()));
         }
+        let empty = match served::served(destination, imported, module, answer.crossed, &answer.url, &answer.head) {
+            served::Served::AsAsked => false,
+            served::Served::Refused(why) => return Err(why),
+            served::Served::Empty(why) => {
+                self.line(number, 1, &why);
+                true
+            }
+        };
         let (kind, charset) = text::kind(&answer.head);
         let ending = kind_of(&kind, &answer.url);
         let worded = matches!(&*ending, "css" | "js" | "mjs");
-        let bytes = if worded { text::in_utf8(&answer.body, charset.as_deref(), false) } else { (&*answer.body).into() };
+        let bytes = match worded {
+            _ if empty => Default::default(),
+            true => text::in_utf8(&answer.body, charset.as_deref(), false),
+            false => (&*answer.body).into(),
+        };
         let files = self.state().records.get(&number).map(|r| r.files.clone()).ok_or(net::GIVEN_UP)?;
         files.other(&answer.url, &ending, &bytes)
     }

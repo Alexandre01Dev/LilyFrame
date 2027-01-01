@@ -1514,7 +1514,8 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                     return None;
                 }
                 // (`own` is a worker's own script, and an iframe's document.)
-                let what = if own.is_some() { AskedAs::Worker } else { AskedAs::Script };
+                let imported = CALLER.with(|c| c.get()) == REALM_WORKER;
+                let what = if own.is_some() { AskedAs::Worker } else if imported { AskedAs::Imported } else { AskedAs::Script };
                 let file = match module {
                     Some(_) => crate::electron::scheme_file(&file_asked(src, module)?)?,
                     None if document.is_some() => crate::electron::document_file(&address)?,
