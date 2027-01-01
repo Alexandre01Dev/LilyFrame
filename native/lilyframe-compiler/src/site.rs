@@ -3140,7 +3140,7 @@ pub fn page_options(root: &str, directory: &str, options: CompileOptions) -> Com
     CompileOptions {
         load_stylesheet: Some(Rc::new(move |href: &str| {
             crate::prepared::linked(&r1, d1.strip_prefix(&r1).unwrap_or(&d1), href, || Some(match asking(AskedAs::Style, || resolve(&r1, &d1, href)) {
-                Some(css) => match crate::held::read(&css).map(|b| decode_text(&b)).inspect(|text| crate::keep::fonts_of(&css, text)) {
+                Some(css) => match read_as_said(&r1, &d1, href, &css).map(|b| decode_text(&b)).inspect(|text| crate::keep::fonts_of(&css, text)) {
                     // (A sheet kept outside the page's folder: one of another origin (a page from the web's CDN), and every
                     // sheet of a document that has a folder of its own, its other files being in the mirror all share. Its
                     // relative names are its own address's, made whole.)
@@ -3174,6 +3174,26 @@ pub fn page_options(root: &str, directory: &str, options: CompileOptions) -> Com
 fn sheet_address(root: &str, directory: &str, href: &str, file: &str) -> Option<String> {
     let Resolved::Address(asked) = resolve_to(root, directory, href)? else { return None };
     Some(scheme_site_address(&full_path(file)).filter(|kept| !kept.contains("/.other/")).unwrap_or(asked))
+}
+
+/// A style sheet's bytes; none of one that is not what its element says (`integrity`).
+fn read_as_said(root: &str, directory: &str, href: &str, file: &str) -> std::io::Result<Vec<u8>> {
+    let bytes = crate::held::read(file)?;
+    if !crate::integrity::asks() {
+        return Ok(bytes);
+    }
+    let origin = |address: &str| address.split_once("://").map(|(scheme, rest)| format!("{scheme}://{}", rest.split(['/', '?', '#']).next().unwrap_or("")).to_ascii_lowercase());
+    let address = sheet_address(root, directory, href, file);
+    // (A page of a folder that stands for no address has its own files alone.)
+    let other = scheme_site_address(&full_path(directory)).is_some_and(|page| address.as_deref().is_some_and(|a| origin(a) != origin(&page)));
+    if crate::integrity::holds(address.as_deref().unwrap_or(href), other, &bytes) {
+        return Ok(bytes);
+    }
+    // (Its link's `error` event says it in the page's console: resource.exists, lilyframe-host's scripts.rs.)
+    if let Some(why) = crate::integrity::why() {
+        eprintln!("lilyframe: {why}");
+    }
+    Err(std::io::Error::other("not the file its element says"))
 }
 
 /// Compiles the page `page` of the site in `folder` with `options` (as `StaticSite.Compile`, offline).
@@ -3810,6 +3830,29 @@ mod tests {
             assert!(matches!(unsized_image(name), Unsized::Broken), "{name}");
             assert!(read_image(name).is_none() && read_image_head(name, 9).is_none() && read_image_part(name, 0, 9).is_none(), "{name}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A site's own sheet held to a hash (`integrity`), wherever the site is: read when its bytes have it, none when they have another.
+    #[test]
+    fn a_style_sheet_of_a_folder_is_the_one_its_link_says() {
+        let dir = std::env::temp_dir().join(format!("lf-site-integrity-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // (With a mark at its beginning, which is of its bytes and not of its text.)
+        let text = "\u{feff}p { width: 123px }";
+        std::fs::write(dir.join("a.css"), text).unwrap();
+        let root = full_path(&dir.to_string_lossy());
+        let options = page_options(&root, &root, CompileOptions::default());
+        let load = options.load_stylesheet.as_ref().unwrap();
+        // (A refusal says what the hash is.)
+        let hash = |bytes: &[u8]| crate::integrity::refusal("sha256-AAAA", "", bytes).unwrap().split("integrity '").nth(1).unwrap().split('\'').next().unwrap().to_owned();
+        let (right, wrong) = (hash(text.as_bytes()), hash(b"another"));
+        let read = |says: &str| crate::integrity::held_to(Some(says), false, || load("a.css"));
+        for says in [String::new(), "nonsense".into(), format!("sha256-{right}"), format!("sha256-{wrong} sha256-{right}")] {
+            assert_eq!(read(&says).as_deref(), Some("p { width: 123px }"), "{says}");
+        }
+        assert_eq!(read(&format!("sha256-{wrong}")).as_deref(), Some(""));
+        assert_eq!(load("a.css").as_deref(), Some("p { width: 123px }"), "held to nothing any more");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

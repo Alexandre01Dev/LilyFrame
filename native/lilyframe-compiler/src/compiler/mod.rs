@@ -1437,18 +1437,21 @@ pub(crate) fn sheet_inputs(
                 inputs.push(SheetInput { owner: owner(), ..input(text, Origin::Author, "<style>", e.attr("media").map(str::to_string)) });
             }
         } else if let Some(href) = sheet_link(e).map(str::to_string) {
-            if let Some(coming) = coming.as_deref_mut().filter(|_| !linked.contains_key(&href))
+            // (One held to a hash is a sheet of its own: refused, it is not for another link of its address that says none.)
+            let integrity = e.attr("integrity").filter(|i| crate::integrity::said(i).is_some());
+            let key = integrity.map_or_else(|| href.clone(), |i| format!("{href}\n{} {i}", e.attr("crossorigin").is_some()));
+            if let Some(coming) = coming.as_deref_mut().filter(|_| !linked.contains_key(&key))
                 && let Some(address) = crate::site::sheet_coming(options.site.as_ref(), &from_base(options, &href))
             {
                 coming.push(address);
                 continue;
             }
-            let css = match linked.get(&href) {
+            let css = match linked.get(&key) {
                 Some(css) => Some(css.clone()),
-                None => options.load_stylesheet.as_ref().and_then(|load| load(&href)).map(|css| {
+                None => options.load_stylesheet.as_ref().and_then(|load| crate::integrity::held_to(integrity, e.attr("crossorigin").is_some(), || load(&href))).map(|css| {
                     let css: Rc<str> = Rc::from(css.as_str());
                     crate::sheets_ahead::begin(&css);
-                    linked.insert(href.clone(), css.clone());
+                    linked.insert(key.clone(), css.clone());
                     css
                 }),
             };
@@ -1459,7 +1462,7 @@ pub(crate) fn sheet_inputs(
                     } else {
                         inputs.push(SheetInput { css, origin: Origin::Author, source: href.clone(), media: e.attr("media").map(str::to_string), sheets: 0, owner: owner() });
                     }
-                    still_linked.insert(href);
+                    still_linked.insert(key);
                 }
                 None => {
                     unsupported.insert(format!("a stylesheet the compiler cannot load ({href})"));

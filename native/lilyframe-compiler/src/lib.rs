@@ -40,6 +40,7 @@ pub mod gradient;
 mod gradient_grammar;
 pub mod held;
 pub mod html;
+pub mod integrity;
 pub mod keep;
 mod known;
 pub mod math_font;
