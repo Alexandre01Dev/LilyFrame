@@ -608,6 +608,9 @@ pub(crate) fn platform() -> Option<&'static v8::SharedRef<v8::Platform>> {
 
 pub(crate) fn initialize() {
     INIT.call_once(|| {
+        // A loop its last optimizer unrolls loses the check by which a script is stopped (V8 15.2): one that makes an array of a
+        // thousand, or sorts one, at each turn went on for ever, past its budget and its memory.
+        v8::V8::set_flags_from_string("--no-turboshaft-loop-unrolling");
         // LFJS_V8_FLAGS: V8's own flags, for measuring (`--max-semi-space-size=4 --optimize-for-size`, ...).
         if let Some(flags) = std::env::var("LFJS_V8_FLAGS").ok().filter(|f| !f.trim().is_empty()) {
             v8::V8::set_flags_from_string(&flags);
