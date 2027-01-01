@@ -841,6 +841,8 @@ struct Decoding {
     ahead: bool,
     /// What came, looked at by who asked for it ahead and not taken by the paint yet.
     came: Option<Option<Decoded>>,
+    /// When who asked for it ahead was told that it is there.
+    told: Option<std::time::Instant>,
 }
 
 impl Decoding {
@@ -861,8 +863,9 @@ impl Decoding {
 pub const AHEAD_BYTES: u64 = 64 << 20;
 /// The same for a page whose frames are given one by one: a film's next seconds.
 pub const AHEAD_BYTES_GIVEN: u64 = 256 << 20;
-/// How long a picture asked for ahead is kept while nothing draws it.
+/// How long a picture asked for ahead is kept while nothing draws it; and while nothing does and others wait for its room.
 const UNDRAWN: std::time::Duration = std::time::Duration::from_secs(20);
+const UNDRAWN_BEFORE_OTHERS: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// A raster image decoded by a worker: its natural size, and its pixels at the size they are kept at (its own, or the
 /// smaller one it was asked at: `width`, `height`).
@@ -1898,13 +1901,16 @@ impl ImageStore {
             ENDED.1.notify_all();
         });
         if worker.is_err() {
+            // (No thread to be had now: the picture is as good as it was, and waits for one.)
             DECODING.fetch_sub(1, Ordering::SeqCst);
             DECODING_PIXELS.fetch_sub(pixels, Ordering::SeqCst);
-            self.refused.insert(address.to_owned());
+            if !self.ahead {
+                self.queued.insert(address.to_owned());
+            }
             return None;
         }
         self.raster_decoded_pixels += pixels;
-        let coming = Decoding { pixels: receive, since: std::time::Instant::now(), asked: self.frame, at: shrunk, at_asked: self.frame, ahead: false, came: None };
+        let coming = Decoding { pixels: receive, since: std::time::Instant::now(), asked: self.frame, at: shrunk, at_asked: self.frame, ahead: false, came: None, told: None };
         self.decoding.insert(address.to_owned(), coming);
         None
     }
@@ -2645,7 +2651,8 @@ impl ImageStore {
         let mut held: u64 = self.decoding.iter().filter(|(_, d)| d.ahead).filter_map(|(a, _)| self.raster_size(a)).map(|(w, h)| u64::from(w) * u64::from(h) * 4).sum();
         let mut still = VecDeque::new();
         while let Some(address) = self.wanted.pop_front() {
-            if self.uploaded.contains_key(&address) {
+            // (On the card already, at whatever size.)
+            if self.uploaded.contains_key(&address) || self.variants.get(&address).is_some_and(|all| !all.is_empty()) {
                 out.push((address, true));
                 continue;
             }
@@ -2655,7 +2662,10 @@ impl ImageStore {
             }
             if let Some(coming) = self.decoding.get_mut(&address) {
                 match coming.done(self.decode_time) {
-                    Some(there) => out.push((address, there)),
+                    Some(there) => {
+                        coming.told.get_or_insert_with(std::time::Instant::now);
+                        out.push((address, there));
+                    }
                     None => still.push_back(address),
                 }
                 continue;
@@ -2665,7 +2675,16 @@ impl ImageStore {
                 continue;
             };
             let bytes = u64::from(w) * u64::from(h) * 4;
-            if held == 0 || held + bytes <= if self.frames_given { AHEAD_BYTES_GIVEN } else { AHEAD_BYTES } {
+            let most = if self.frames_given { AHEAD_BYTES_GIVEN } else { AHEAD_BYTES };
+            // (Those asked for and told of, which nothing drew since, give their room: a page that has a hundred photographs
+            // decoded before it shows the first waited twenty seconds for the last. Drawn later, one is decoded again.)
+            while held > 0 && held + bytes > most {
+                let over = |d: &Decoding| d.ahead && d.told.is_some_and(|told| told.elapsed() >= UNDRAWN_BEFORE_OTHERS);
+                let Some(oldest) = self.decoding.iter().filter(|(_, d)| over(d)).min_by_key(|(_, d)| d.told).map(|(a, _)| a.clone()) else { break };
+                self.decoding.remove(&oldest);
+                held = held.saturating_sub(self.raster_size(&oldest).map_or(0, |(w, h)| u64::from(w) * u64::from(h) * 4));
+            }
+            if held == 0 || held + bytes <= most {
                 let was = std::mem::replace(&mut self.ahead, true);
                 let _ = self.raster_pixels(&address, None);
                 self.ahead = was;

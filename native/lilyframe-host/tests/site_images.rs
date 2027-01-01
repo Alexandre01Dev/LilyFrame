@@ -1348,3 +1348,29 @@ fn a_picture_a_script_asked_for_ahead_is_drawn_without_waiting_and_decoded_once(
     assert_eq!(store.wanted_came(), [(address("two.png"), true)]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_hundred_pictures_asked_for_ahead_and_not_drawn_all_come() {
+    let (dir, side) = (std::env::temp_dir().join(format!("lilyframe-site-images-hundred-{}", std::process::id())), 1024u32);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("0.png"), large_png(side)).unwrap();
+    let address = |n: usize| dir.join(format!("{n}.png")).to_string_lossy().into_owned();
+    for n in 1..100 {
+        std::fs::hard_link(address(0), address(n)).unwrap();
+    }
+    let mut store = ImageStore::new(Default::default());
+    store.set_site(Some(dir.to_string_lossy().into_owned()));
+    (0..100).for_each(|n| store.want(address(n)));
+    // (400 MB of pixels, of which 64 at a time.)
+    let (mut came, started) = (Vec::new(), std::time::Instant::now());
+    while store.wants() {
+        assert!(started.elapsed().as_secs() < 60, "{} of 100 came", came.len());
+        store.begin_frame();
+        came.extend(store.wanted_came());
+        assert!(store.decodes_held() <= 17, "{} held", store.decodes_held());
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(came.len() == 100 && came.iter().all(|c| c.1), "{} of 100 came, {} refused", came.len(), came.iter().filter(|c| !c.1).count());
+    let _ = std::fs::remove_dir_all(&dir);
+}

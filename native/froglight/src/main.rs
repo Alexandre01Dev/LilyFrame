@@ -6681,7 +6681,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         // The next frame asked for: the page's clock set, the page told.
         #[cfg(target_os = "macos")]
-        if let Some(g) = giver.as_mut()
+        if let Some(g) = giver.as_mut().filter(|g| g.asked.is_none())
             && let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut())
         {
             let still = view.frames >= 3 && !s.awaits(w as &mut dyn lilyframe_host::scripts::JsWorld) && host.images.pending_count() == 0;
@@ -6697,10 +6697,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 view.lead_clock(clock);
                 let since = Instant::now();
                 if !std::mem::replace(&mut asks_page, true) {
-                    // (A page that has no such function goes by its clock.)
-                    let _ = lilyframe_host::scripts::JsWorld::eval(w, "globalThis.lilyframeFrame ??= () => '';", "froglight:give-frames");
+                    let _ = lilyframe_host::scripts::JsWorld::eval(w, give_frames::ASKS, "froglight:give-frames");
                 }
-                s.call_function(w, &mut view, "lilyframeFrame", &format!("{{\"n\":{},\"num\":{},\"den\":{}}}", asked.n, asked.num, asked.den));
+                s.call_function(w, &mut view, "__froglight_frame", &format!("{{\"n\":{},\"num\":{},\"den\":{}}}", asked.n, asked.num, asked.den));
                 film[0] += ms_since(since, Instant::now());
             }
         }
@@ -6900,6 +6899,21 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 continue;
             }
             settle = settle.max(1);
+        }
+        // The frame asked for waits for the promise the page gave for it, its pictures told of above: none is asked for before, or
+        // the page would put the next one's picture in place of one it still waits for.
+        #[cfg(target_os = "macos")]
+        if let Some(g) = giver.as_mut().filter(|g| g.asked.is_some())
+            && let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut())
+        {
+            let ended = lilyframe_host::images::decodes_ended();
+            let says = s.call_function(w, &mut view, "__froglight_frame_waits", "");
+            if !g.page_is_ready(&says) {
+                let since = Instant::now();
+                lilyframe_host::images::wait_decoded(ended, Duration::from_millis(2));
+                g.waited[1] += ms_since(since, Instant::now());
+                continue;
+            }
         }
         // Scrolled by its window, or not its window's to move: drawn where the fingers are by now, its scripts having taken their
         // time, or it would be seen to step back.
