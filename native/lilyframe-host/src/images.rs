@@ -863,6 +863,8 @@ const SETTLE: std::time::Duration = std::time::Duration::from_millis(120);
 /// How many frames a gradient's raster made on a worker waits to be asked for again: no frame that draws it goes by
 /// without asking (`pending`), but a page's own motion may take many that draw nothing else.
 const ASKED_WITHIN: u64 = 600;
+/// In the place of that frame: nothing waits for it any more, it goes as soon as it is made.
+const GIVEN_UP: u64 = u64::MAX;
 
 /// How many frames a raster image decoded, or being decoded, waits to be asked for again: one begun ahead of a scroll that
 /// turned back, or gone by before it was ready, is asked for by no frame, and its pixels were kept as long as the page.
@@ -1332,7 +1334,7 @@ impl ImageStore {
             }
         }
         // (A page that took its size while it loaded asks for no more of the others: two of react.dev's, 42 MB.)
-        self.rendering.retain(|_, (worker, asked)| *asked + ASKED_WITHIN >= frame || !worker.is_finished());
+        self.rendering.retain(|_, (worker, asked)| *asked != GIVEN_UP && *asked + ASKED_WITHIN >= frame || !worker.is_finished());
     }
 
     /// The svg `want` (a key at a size) of a node that shows `before`, drawn on another thread (`late`) while the node
@@ -2524,12 +2526,17 @@ impl ImageStore {
         textures
     }
 
-    /// Lets go of what a worker made of a raster nothing shows any more (a band scrolled past before it was made): kept,
-    /// it held one of the `BANDS_AT_ONCE` places, and the bands on screen stayed small. One still being made keeps its
-    /// place until it is.
+    /// Lets go of what a worker made of a raster nothing waits for any more (a band scrolled past before it was made, the
+    /// gradient a script changed since): kept, it held one of the `BANDS_AT_ONCE` places, and the bands on screen stayed
+    /// small; a gradient changed at each frame had six hundred of them kept, a gigabyte. One still being made keeps its
+    /// place until it is, and goes then, unless it is asked for again.
     pub fn unwanted(&mut self, key: &str) {
-        if self.rendering.get(key).is_some_and(|(worker, _)| worker.is_finished()) {
-            self.rendering.remove(key);
+        let key = split_copies(key.strip_suffix("|mask").unwrap_or(key)).0;
+        if let Some((worker, asked)) = self.rendering.get_mut(key) {
+            *asked = GIVEN_UP;
+            if worker.is_finished() {
+                self.rendering.remove(key);
+            }
         }
     }
 
