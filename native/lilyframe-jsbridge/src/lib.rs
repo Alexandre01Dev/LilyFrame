@@ -741,6 +741,13 @@ pub unsafe extern "C" fn lfjs_new_page(js: *mut Lfjs, host: LfjsHost, user: *mut
         let_go(w);
         world::World::release(world);
     } else {
+        if realm != 0 {
+            // (A realm that ran scripts already, its iframe's page written by the one around it: what it made goes with it.)
+            // SAFETY: the pages of a live world, each freed once it is out of the list.
+            let before: Vec<&world::World> = std::iter::once(first).chain(first.pages.borrow().iter().map(|(_, w)| unsafe { &**w })).collect();
+            w.slot::<ports::Ports>().hub.moves(realm, &before.iter().map(|w| w.id).collect::<Vec<_>>(), w.id);
+            workers::moves(realm, &before, w);
+        }
         first.pages.borrow_mut().push((page, world));
         share_memory(js, first, true);
     }
