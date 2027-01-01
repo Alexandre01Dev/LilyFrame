@@ -4399,6 +4399,9 @@ impl Running {
 
     /// Calls one of the page's functions by name (`--eval runScenario`), what it changes applied.
     pub fn call_function(&mut self, world: &mut dyn JsWorld, view: &mut View, name: &str, arg: &str) -> String {
+        // (What it asked for, a picture, a timer at once, is run at the next turn, as an event's: under a clock that stands still, a
+        // film's, nothing else would have it run.)
+        self.next_due = None;
         self.call(world, view, name, arg)
     }
 
