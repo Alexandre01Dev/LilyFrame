@@ -47,6 +47,7 @@
 //! the list allocates nothing; see [`UiDocument::paint`].
 #![forbid(unsafe_code)]
 
+pub(crate) mod runs;
 mod stretches;
 
 pub(crate) use stretches::Stretches;
@@ -236,6 +237,8 @@ pub(crate) struct Extents {
     /// The walk's own, kept so that a warm document finds them without allocating: a slot, whether what is in it is found, and
     /// whether the box around it changed itself.
     stack: Vec<(u32, bool, bool)>,
+    /// Those of many children, by runs of them.
+    runs: runs::Runs,
 }
 
 impl Extents {
@@ -868,6 +871,8 @@ impl UiDocument {
             self.find_extents_since(&mut whole, None);
             for (slot, own) in self.slots.iter().enumerate().filter(|(_, own)| own.node.is_some()) {
                 assert_eq!(extents.of[slot], whole.of[slot], "slot {slot} ({:?}), found from what changed", own.generation);
+                let of = slot as u32;
+                assert_eq!(extents.runs.get(&of), whole.runs.get(&of), "slot {slot}: the runs of its children, found from what changed");
             }
         }
         extents.since = plain.then_some((self.changes.now(), self.root));
@@ -877,9 +882,10 @@ impl UiDocument {
 
     /// The extents of the slots that changed after `since`, and of those they are in, the others standing; of all: None.
     fn find_extents_since(&self, extents: &mut Extents, since: Option<u32>) {
-        let Extents { of, stack, .. } = extents;
+        let Extents { of, stack, runs, .. } = extents;
         if since.is_none() {
             of.clear();
+            runs.clear();
         }
         of.resize(self.slots.len(), Extent::default());
         let changed = |at: u32| since.is_none_or(|since| at > since);
@@ -888,6 +894,7 @@ impl UiDocument {
             stack.clear();
             stack.push((root, false, true));
             let mut steps = self.slots.len().saturating_mul(2) + 2;
+            // (`around`, once what is in it is found: it changed itself.)
             while let Some((slot, done, around)) = stack.pop() {
                 steps = match steps.checked_sub(1) {
                     Some(s) => s,
@@ -895,12 +902,13 @@ impl UiDocument {
                 };
                 let Some(node) = self.slots.get(slot as usize).and_then(|s| s.node.as_ref()) else { continue };
                 if done {
-                    of[slot as usize] = self.extent_of(slot, node, of);
+                    let inside = runs::sum_of(self, slot, node.first_child, of, runs, since, around);
+                    of[slot as usize] = self.extent_of(slot, node, inside);
                     continue;
                 }
-                stack.push((slot, true, false));
                 // (What a box is follows from the one around it too, a `display: contents` between them aside.)
                 let itself = changed(self.changes.own(slot)) || around && self.styles[slot as usize].layout.display == Display::Contents;
+                stack.push((slot, true, itself));
                 let mut child = node.first_child;
                 let mut count = self.live_count;
                 while let Some(c) = child {
@@ -946,8 +954,8 @@ impl UiDocument {
         edges + lines * line + down
     }
 
-    /// `slot`'s extent from its children's.
-    fn extent_of(&self, slot: u32, node: &super::Node, of: &[Extent]) -> Extent {
+    /// `slot`'s extent, what its children are together being `inside`.
+    fn extent_of(&self, slot: u32, node: &super::Node, inside: runs::Sum) -> Extent {
         #[cfg(test)]
         EXTENTS_FOUND.set(EXTENTS_FOUND.get() + 1);
         const NOWHERE: (f64, f64) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -962,41 +970,10 @@ impl UiDocument {
             Some(r) => (own.0, own.1.max(own.0 + self.text_reach(slot, r))),
             None => own,
         };
-        let (mut flow, mut whole) = (set, set);
-        let (mut layered, mut outlined, mut fixed, mut moved, mut loose) = (false, style.outline, false, false, false);
-        let (mut raised, mut nodes) = (false, 1_u32);
-        let mut columns = self.multicols > 0 && super::multicol_container(style);
-        let mut floats = false;
-        let mut child = node.first_child;
-        let mut count = self.live_count;
-        while let Some(c) = child {
-            let layout = &self.styles[c as usize].layout;
-            let layer = self.layer(c);
-            raised |= match layer {
-                Layer::Context(z) => z != 0,
-                _ => of[c as usize].raised,
-            };
-            nodes = nodes.saturating_add(of[c as usize].nodes);
-            columns |= of[c as usize].columns;
-            if layout.display != Display::None {
-                let inside = &of[c as usize];
-                if layer == Layer::Flow {
-                    flow = join(flow, inside.flow);
-                }
-                whole = join(whole, inside.whole);
-                layered |= inside.layered || layer != Layer::Flow;
-                floats |= layer == Layer::Flow && (layout.float != crate::flex::Float::None || inside.floats && !self.is_atomic(c));
-                outlined |= inside.outlined;
-                fixed |= inside.fixed;
-                moved |= inside.moved;
-                loose |= inside.loose || layout.position == Position::Absolute;
-            }
-            count = match count.checked_sub(1) {
-                Some(n) => n,
-                None => break,
-            };
-            child = self.slots.get(c as usize).and_then(|s| s.node.as_ref()).and_then(|n| n.next_sibling);
-        }
+        let runs::Sum { flow, whole, layered, outlined, fixed, moved, loose, raised, columns, floats, nodes } = inside;
+        let (mut flow, mut whole) = (join(set, flow), join(set, whole));
+        let (outlined, mut fixed, mut moved, mut loose) = (style.outline | outlined, fixed, moved, loose);
+        let (nodes, columns) = (nodes.saturating_add(1), columns | (self.multicols > 0 && super::multicol_container(style)));
         loose &= !self.contains_absolute(slot);
         // What it clips shows in its box, wherever it is moved inside it, but for what is out of the clip.
         if style.layout.clip_axes().1 && node.rect.is_some() {
@@ -1065,7 +1042,12 @@ impl UiDocument {
             stretches::VERIFY.set(false);
             let (mut again, mut whole) = (DisplayList::default(), DisplayList::default());
             let from_kept = self.paint_from(&mut again, Stretches::taken(self));
+            // (Its lines set again too.)
+            let runs = self.run_cache.take();
+            runs::RUNS.set(false);
             let painted = self.paint_from(&mut whole, Stretches::default());
+            runs::RUNS.set(true);
+            self.run_cache.replace(runs);
             // (What is not a number is the same written.)
             if (from_kept, &again) != (painted, &whole) && format!("{from_kept:?}{again:?}") != format!("{painted:?}{whole:?}") {
                 let at = again.commands.iter().zip(&whole.commands).position(|(a, b)| a != b).unwrap_or(again.commands.len().min(whole.commands.len()));
@@ -3743,6 +3725,16 @@ impl<S: PaintSink> RunPainter<'_, '_, '_, S> {
 /// Frames and clip stacks follow the tree's depth.
 const DEPTH: usize = MAX_DEPTH as usize + 1;
 
+/// A walk that goes past the runs of children it has nothing to do with (`Painter::past`): `flow`, `positioned`, `gather`,
+/// `outlines`.
+#[derive(Clone, Copy)]
+enum Skips {
+    Flow,
+    Placed,
+    Layers,
+    Outlines,
+}
+
 /// Where a box goes in its stacking context (CSS 2 Appendix E).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Layer {
@@ -4379,9 +4371,16 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         }
         let mut child = self.first_child(slot);
         let mut steps = self.document.live_count;
+        let mut runs = runs::Passing::among(&self.extents, slot, false);
         while let Some(current) = child {
             if self.stopped() {
                 return;
+            }
+            if runs.meets(current)
+                && let Some(last) = self.past(&mut runs, depth, Skips::Flow)
+            {
+                child = self.next_sibling(last, &mut steps);
+                continue;
             }
             if self.document.layer(current) == Layer::Flow && self.transparent(current) {
                 self.frames[depth + 1] = self.through(current, depth);
@@ -4429,6 +4428,22 @@ impl<S: PaintSink> Painter<'_, '_, S> {
     /// Whether `slot`, painted as `frame`, holds what is in it where the page's scroll does not take it (`Frame::held`).
     fn holds(&self, slot: u32, frame: &Frame) -> bool {
         frame.pushed || matches!(self.document.styles[slot as usize].layout.position, Position::Fixed | Position::Sticky)
+    }
+
+    /// The last child of the run a walk is at, when it has nothing to do with any of it (`runs`), among the children of the box at
+    /// `depth`.
+    // (As `out_of_band`: out of the walks' frames.)
+    #[inline(never)]
+    fn past(&self, runs: &mut runs::Passing, depth: usize, walk: Skips) -> Option<u32> {
+        let run = runs.take(&self.extents)?;
+        let outside = |reach| self.outside(reach, depth);
+        let skips = match walk {
+            Skips::Flow => run.flows_out(outside),
+            Skips::Placed => run.places_out(outside),
+            Skips::Layers => run.is_level(),
+            Skips::Outlines => run.is_bare(),
+        };
+        skips.then_some(run.last)
     }
 
     /// Whether the in-flow box `current` (a child of the box at `depth`) and all its in-flow content are painted where
@@ -4535,9 +4550,16 @@ impl<S: PaintSink> Painter<'_, '_, S> {
     fn positioned(&mut self, slot: u32, depth: usize) {
         let mut child = self.first_child(slot);
         let mut steps = self.document.live_count;
+        let mut runs = runs::Passing::among(&self.extents, slot, false);
         while let Some(current) = child {
             if self.stopped() {
                 return;
+            }
+            if runs.meets(current)
+                && let Some(last) = self.past(&mut runs, depth, Skips::Placed)
+            {
+                child = self.next_sibling(last, &mut steps);
+                continue;
             }
             match self.document.layer(current) {
                 _ if self.unseen(current, depth) => {}
@@ -4717,10 +4739,17 @@ impl<S: PaintSink> Painter<'_, '_, S> {
     fn gather(&mut self, slot: u32, depth: usize, sign: Sign, base: usize) -> bool {
         let mut child = self.first_child(slot);
         let mut steps = self.document.live_count;
+        let mut runs = runs::Passing::among(&self.extents, slot, false);
         while let Some(current) = child {
             #[cfg(test)]
             {
                 self.visits += 1;
+            }
+            if runs.meets(current)
+                && let Some(last) = self.past(&mut runs, depth, Skips::Layers)
+            {
+                child = self.next_sibling(last, &mut steps);
+                continue;
             }
             match self.document.layer(current) {
                 Layer::Context(z) => {
@@ -4833,7 +4862,14 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         }
         let mut child = self.first_child(slot);
         let mut steps = self.document.live_count;
+        let mut runs = runs::Passing::among(&self.extents, slot, false);
         while let Some(current) = child {
+            if runs.meets(current)
+                && let Some(last) = self.past(&mut runs, depth, Skips::Outlines)
+            {
+                child = self.next_sibling(last, &mut steps);
+                continue;
+            }
             if self.document.layer(current) == Layer::Flow
                 && self.extents.of.get(current as usize).is_none_or(|extent| extent.outlined)
                 && !self.atomic(current)

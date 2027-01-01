@@ -26744,6 +26744,7 @@ mod compaction;
 
 /// Rows of images and inline blocks, and the empty boxes among them, where their lines break.
 mod rows_of_atomics;
+mod children_by_runs;
 
 /// Tab stops, in the font of the block that lays its lines out.
 mod tab_stops;
