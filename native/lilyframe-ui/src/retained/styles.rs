@@ -124,6 +124,15 @@ impl Hasher for Tag {
         self.0
     }
 
+    // (A variant comes as one number, a dozen a style: taken whole, not a byte at a time.)
+    fn write_isize(&mut self, variant: isize) {
+        self.0 = self.0.rotate_left(8) ^ variant as u64;
+    }
+
+    fn write_u64(&mut self, variant: u64) {
+        self.0 = self.0.rotate_left(8) ^ variant;
+    }
+
     fn write(&mut self, bytes: &[u8]) {
         for &byte in bytes {
             self.0 = self.0.rotate_left(8) ^ u64::from(byte);
