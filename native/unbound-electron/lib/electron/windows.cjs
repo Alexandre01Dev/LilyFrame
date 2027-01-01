@@ -1205,6 +1205,8 @@ class BrowserWindow extends EventEmitter {
       resolvePage(address, {
         webContents: wc,
         resourceType: TYPES[kind],
+        askedAs: kind,
+        quirks: early.quirks,
         initiator: page,
         coming: page,
         referrerPolicy: network().policyFor(null, said) || network().referrerPolicyOf(early.headers),
@@ -1284,6 +1286,7 @@ class BrowserWindow extends EventEmitter {
     // (Its `document.referrer`, and what its answer lets its own requests say of it.)
     wc._referrer = loaded.referrer || '';
     wc._referrerPolicy = network().referrerPolicyOf(loaded.headers);
+    wc._quirks = !!loaded.quirks;
     wc._pagePolicy = '';
     wc._policies = lazy.protocol.policiesHeld(loaded.headers, loaded.url);
     wc._policyText = lazy.protocol.policyText(loaded.headers);
@@ -1876,6 +1879,7 @@ class BrowserWindow extends EventEmitter {
             webContents: wc,
             resourceType: typeAsked(msg),
             askedAs: msg.for,
+            quirks: (frame || wc)._quirks,
             later: true,
             initiator,
             document: (frame && frame._document) || (this._site && this._site.network && wc._documents[0]),
@@ -2045,6 +2049,7 @@ class BrowserWindow extends EventEmitter {
     }
     frame._url = loaded.url;
     frame._referrerPolicy = network().referrerPolicyOf(loaded.headers);
+    frame._quirks = !!loaded.quirks;
     frame._policies = lazy.protocol.policiesHeld(loaded.headers, loaded.url);
     if (wc._askers.size >= MOST_ASKERS) wc._askers.delete(wc._askers.keys().next().value);
     wc._askers.set(frame.routingId, { url: loaded.url, _referrerPolicy: frame._referrerPolicy, opaque: !!frame._opaque });
@@ -3048,7 +3053,7 @@ function viewWindow(view) {
 /** What a file its page names is for, as webRequest names the types: by what asks for it, which the window's host says
  * (`msg.for`, lilyframe-compiler's `site::AskedAs`; a module and a picture have a member of their own), never by how its address
  * ends: a sheet at `/css?family=…` is one, and a script at `/collect.png`. */
-const TYPES = { __proto__: null, style: 'stylesheet', script: 'script', worker: 'script', font: 'font', video: 'media', audio: 'media' };
+const TYPES = { __proto__: null, style: 'stylesheet', script: 'script', worker: 'script', imported: 'script', font: 'font', video: 'media', audio: 'media' };
 function typeAsked(msg) {
   if (msg.document) return 'subFrame';
   if (msg.module) return 'script';
@@ -3360,7 +3365,7 @@ function fetchReferrer(referrer, context) {
   return !context.opaque && origin && origin === lazy.protocol.originOf(context.initiator) ? { referrer } : {};
 }
 
-async function fetchForPage({ url, method, headers, body, body64, credentials, mode, destination, cache, referrer, socket, unread }, context, raw, signal) {
+async function fetchForPage({ url, method, headers, body, body64, credentials, mode, destination, cache, redirect, referrer, socket, unread }, context, raw, signal) {
   // (A WebSocket its page is about to open: whether it goes, and with which headers.)
   if (socket === true) {
     const more = await lazy.protocol.socketAsked(String(url), context);
@@ -3380,7 +3385,7 @@ async function fetchForPage({ url, method, headers, body, body64, credentials, m
   // (video, audio: a media element's, asked piece by piece for its player, answered as an img's is.)
   const image = ['image', 'video', 'audio'].includes(destination) ? { destination } : {};
   if (raw) raw.link.widenSoon();
-  const r = await lazy.protocol.respond(String(url), { method, headers: headers || {}, body: sent, context, credentials, mode, cache: FETCH_CACHE.has(cache) ? cache : null, ...image, ...fetchReferrer(referrer, context), ...(raw ? { stream: 'page', signal: raw.signal } : signal ? { signal } : {}) });
+  const r = await lazy.protocol.respond(String(url), { method, headers: headers || {}, body: sent, context, credentials, mode, cache: FETCH_CACHE.has(cache) ? cache : null, ...(redirect === 'error' ? { redirect } : redirect === 'manual' ? { redirect: 'told' } : {}), ...image, ...fetchReferrer(referrer, context), ...(raw ? { stream: 'page', signal: raw.signal } : signal ? { signal } : {}) });
   const notFound = JSON.stringify({ status: 404, statusText: 'Not Found', headers: {} });
   // (An img's request cancelled or failed: an answer that says so, which the bridge tells from a host that does not
   // fetch the web, and fires the img's error event for, as Blink's does on CORS's refusal; a fetch's, none: a TypeError.)
@@ -3405,8 +3410,10 @@ async function fetchForPage({ url, method, headers, body, body64, credentials, m
     }
     return said({ status: 200, statusText: 'OK', headers: { 'content-type': contentType(r.file) } }, bytes);
   }
+  // (A redirect the page asked to see: no more than that there is one. After one, its answer is not told from the first's.)
+  if (r.sentOn) return said({ status: 0, statusText: '', headers: {}, type: 'opaqueredirect' }, Buffer.alloc(0));
   const where = r.url && r.url !== String(url) ? { url: r.url } : {};
-  const type = r.opaque ? 'opaque' : context && context.initiator && (context.opaque || !/^file:/i.test(context.initiator)) && /^https?:/i.test(String(url)) && lazy.protocol.originOf(String(url)) !== lazy.protocol.originOf(context.initiator) ? 'cors' : 'basic';
+  const type = r.opaque ? 'opaque' : context && context.initiator && (context.opaque || !/^file:/i.test(context.initiator)) && /^https?:/i.test(String(url)) && [String(url), ...(r.url ? [r.url] : [])].some((at) => lazy.protocol.originOf(at) !== lazy.protocol.originOf(context.initiator)) ? 'cors' : 'basic';
   const answer = { status: r.status, statusText: r.statusText, headers: r.headers, ...where, ...(r.redirected ? { redirected: true } : {}), type, ...(r.behind ? { behind: r.behind } : {}), ...(r.noStore && destination === 'image' ? { noStore: true } : {}) };
   if (!r.stream) return said(answer, r.bytes || Buffer.alloc(0));
   try {

@@ -476,6 +476,51 @@ fn redirects_are_judged_one_by_one() {
     assert_eq!(page.fetch(&server.at("/none"), "").unwrap().get("status").and_then(Json::int), Some(302));
 }
 
+/// A page's fetch that wants no redirect has none; one that is to see it is told that there is one, and not where it leads. A script, a worker's or a sheet
+/// is one by what its server says it is (served.rs has each type).
+#[test]
+fn a_page_says_what_it_takes_of_a_redirect_and_a_server_what_its_file_is() {
+    let other = Server::public(|_, out| reply(out, 200, &[("Access-Control-Allow-Origin", "*"), ("Content-Type", "text/plain")], b"p { color: red }"));
+    let other_at = other.at("/end");
+    let server = Server::public(move |asked, out| match asked.path() {
+        "/away" => goes(out, 302, &other_at),
+        "/sent" => goes(out, 307, "/end"),
+        "/picture.js" => reply(out, 200, &[("Content-Type", "image/png")], b"1"),
+        "/plain.js" => reply(out, 200, &[("Content-Type", "text/plain")], b"1"),
+        "/sure.js" => reply(out, 200, &[("Content-Type", "text/plain"), ("X-Content-Type-Options", "nosniff")], b"1"),
+        "/a.js" => reply(out, 200, &[("Content-Type", "text/javascript"), ("X-Content-Type-Options", "nosniff")], b"1"),
+        "/sure.css" => reply(out, 200, &[("Content-Type", "text/html"), ("X-Content-Type-Options", "nosniff")], b"p{}"),
+        _ => reply(out, 200, &[HTML], b"end"),
+    });
+    let view = View::new();
+    let page = view.open(&server.at("/"));
+    for path in ["/away", "/sent"] {
+        assert!(page.fetch(&server.at(path), r#","redirect":"error""#).is_none(), "{path}");
+        let told = page.fetch(&server.at(path), r#","redirect":"manual""#).unwrap();
+        assert_eq!((text(&told, "type"), told.get("status").and_then(Json::int), told.get("url")), ("opaqueredirect", Some(0), None), "{path}");
+        assert_eq!(text(&page.fetch(&server.at(path), "").unwrap(), "type"), if path == "/away" { "cors" } else { "basic" });
+    }
+    assert!(other.lines().iter().all(|line| line.contains("/end")) && other.lines().len() == 1, "{:?}", other.lines());
+    for redirect in ["error", "manual"] {
+        assert_eq!(body(&page.fetch(&server.at("/end"), &format!(r#","redirect":"{redirect}""#)).unwrap()), "end", "none came");
+    }
+    let taken = |path: &str, used: [&str; 3]| used.map(|used| view_file(&page, &server.at(path), used).is_some());
+    let used = ["script", "worker", "imported"];
+    assert_eq!(taken("/picture.js", used), [false; 3]);
+    assert_eq!(taken("/plain.js", used), [true, true, false], "{}", page.ask(&format!(r#"{{"t":"protocol","url":{},"for":"script"}}"#, quote(&server.at("/plain.js")))));
+    assert_eq!(taken("/sure.js", used), [false; 3]);
+    assert_eq!(taken("/a.js", used), [true; 3]);
+    assert!(view_file(&page, &server.at("/sure.css"), "style").is_none());
+    let empty = view_file(&page, &other.at("/other.css"), "style").expect("a sheet that styles nothing");
+    assert_eq!(std::fs::read(empty).unwrap(), b"");
+}
+
+/// The file the page is given for an address it asks as `used`.
+fn view_file(page: &Page, url: &str, used: &str) -> Option<String> {
+    let answer = json::parse(&page.of("protocol", url, &format!(r#","for":"{used}""#))).unwrap();
+    answer.get("path").and_then(Json::str).map(str::to_owned)
+}
+
 #[test]
 fn a_page_never_reaches_this_machine_nor_the_local_network() {
     let near = Server::private(|_, out| reply(out, 200, &[HTML, ("Access-Control-Allow-Origin", "*")], b"secret"));
@@ -1404,6 +1449,11 @@ fn what_a_page_sends_has_an_end_too() {
     }
     // (A small one goes before those that wait.)
     assert!(page.link.wait(ask("GET", "")).0.contains("\"status\":200"));
+    // (Who gave its answer is done a moment after it.)
+    let since = Instant::now();
+    while view.web.state().working != 4 && since.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert_eq!((*there.lock().unwrap(), view.web.state().working), ((4, 4), 4));
     open.store(true, Ordering::Relaxed);
     for id in large {

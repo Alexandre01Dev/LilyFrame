@@ -1494,6 +1494,12 @@
   // its files from the element of the last of its chunks, in what that chunk's coming resolves.
   // (`put`: the address and the text the element had when it was put in, for one that runs later: what a script makes of them
   // since is not run.)
+  // What an element says its file is (`integrity`), before the name it asks by (`held sha256-…`, `cors` when it asks under CORS): the host gives it that
+  // file or none (lilyframe-compiler's integrity.rs). '' for one that says nothing that counts.
+  const heldTo = (id, cors) => {
+    const said = (N.getAttr(id, 'integrity') ?? '').replace(/[\t\n\f\r ]+/g, ' ').trim();
+    return said !== '' && hostCall('integrity.says', said) === '1' ? `held ${cors ? 'cors ' : ''}${said}\n` : '';
+  };
   function runScriptElement(id, module, nested, put) {
     if (scriptless(N.owner(id))) return false;
     const previous = currentScript;
@@ -1515,6 +1521,8 @@
     if (had === false) return missing();
     if (src !== null && !had) {
       name ??= src;
+      const held = isHtml(id, 'script') ? heldTo(id, underCors(id, module)) : '';
+      let why;
       if (/^\s*data:/i.test(src)) {
         const r = hostFetch(src.trim(), 'GET', new Headers(), null);
         code = r ? new TextDecoderImpl().decode(r.bytes) : null;
@@ -1527,15 +1535,21 @@
         // (Its text goes from the host to the engine through this one variable: nothing a page can replace is given it.)
         const cors = shared.network === true && underCors(id, module);
         const first = cors ? asModule(comingName(src), asksCookies(id)) : networkPage ? comingName(src) : src;
-        code = hostCall('script.load', asked = saysOf(id) + first);
+        code = hostCall('script.load', held + (asked = saysOf(id) + first));
         const address = code === undefined || code === null ? scriptAddress(src) : null;
         const again = address === null || cors ? null : networkPage ? src : sitePath(address);
-        if (again !== null && again !== first) code = hostCall('script.load', asked = again);
+        if (again !== null && again !== first) code = hostCall('script.load', held + (asked = again));
+        if (held !== '' && typeof code !== 'string') why = hostCall('integrity.why', '');
         foreign = shared.network === true && !cors && typeof code === 'string' && hostCall('script.foreign', asked) === '1';
         if (foreign) foreignScripts[name] = true;
       }
+      // (A text the page has already, held to the same.)
+      if (held !== '' && typeof code === 'string' && /^\s*(?:data|blob):/i.test(src)) {
+        why = hostCall('integrity.why', `${held.slice(held.startsWith('held cors ') ? 10 : 5, -1)}\n${code}`);
+        if (why) code = null;
+      }
       if (code === undefined || code === null) {
-        hostCall('console', ['error', `Failed to load the script ${src}.`]);
+        hostCall('console', ['error', why || `Failed to load the script ${src}.`]);
         if (module) modulesHad.set(name, false);
         return missing();
       }
@@ -1697,6 +1711,8 @@
     const linkEvent = (id, href) => {
       const ahead = aheadName(id, href);
       const good = ahead !== null ? said(hostCall('resource.exists', ahead)) : !readNow(id) || sheetExists(id, href);
+      const why = good || heldTo(id, false) === '' ? null : hostCall('integrity.why', '');
+      if (why) hostCall('console', ['error', why]);
       fireLoadOrError(id, good ? 'load' : 'error');
     };
     const sheetExists = (id, href) => {
@@ -1709,7 +1725,7 @@
       if (url.protocol === 'blob:') return blobURLs.has(url.href);
       // (Another origin's, in a page that is not the web's: the bridge cannot tell, and says it loaded.)
       if ((url.protocol !== page.protocol || url.host !== page.host) && !(shared.network === true && /^https?:$/.test(url.protocol))) return true;
-      return said(hostCall('resource.exists', shared.network ? sheetName(id, sitePath(url.href)) : sitePath(url.href)));
+      return said(hostCall('resource.exists', heldTo(id, N.getAttr(id, 'crossorigin') !== null) + (shared.network ? sheetName(id, sitePath(url.href)) : sitePath(url.href))));
     };
     // A sheet of the web, or what is asked ahead, still on its way: its event waits for it, as the window's `load` does for
     // a sheet, and the page goes on meanwhile.

@@ -932,6 +932,23 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
     if op == "css.read" {
         return style_read(arg);
     }
+    // (What the element that asks says its file is, before the rest: `held sha256-…\n/a.js`, or `held cors sha256-…` asked under CORS.)
+    if matches!(op, "script.load" | "resource.exists")
+        && let Some((said, name)) = arg.strip_prefix("held ").and_then(|rest| rest.split_once('\n'))
+    {
+        let (cors, said) = said.strip_prefix("cors ").map_or((false, said), |said| (true, said));
+        return lilyframe_compiler::integrity::held_to(Some(said), cors, || host_op(op, name));
+    }
+    if op == "integrity.says" {
+        return Some(if lilyframe_compiler::integrity::said(arg).is_some() { "1" } else { "0" }.into());
+    }
+    // (Why the file last asked for was refused; or, given what an element says and a text the page had already, why that one is.)
+    if op == "integrity.why" {
+        return match arg.split_once('\n') {
+            Some((said, text)) => lilyframe_compiler::integrity::refusal(said, "data:", text.as_bytes()),
+            None => lilyframe_compiler::integrity::why(),
+        };
+    }
     // (What the element that asks says of its page, before the name it asks for: `says origin\n/a.js`.)
     if op.starts_with("script.") || op.starts_with("image.") || op == "resource.exists" {
         let (says, name) = said_by(arg);
@@ -1484,7 +1501,10 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // (the audit of 2026-11-25, H2): any other file is found as the site's, by the same rule.
             // (Not for one its asker reads, which a script element's own request was not judged for: a sandboxed document that
             // named a site's script in an element would import it after.)
-            if let Some(known) = data.sources.get(src).filter(|_| own.is_none() && module.is_none() && origin == view.origin) {
+            // (Held to a hash, its text has it, or else the bytes it was read from: a mark at its beginning is not in the text.)
+            if let Some(known) = data.sources.get(src).filter(|_| own.is_none() && module.is_none() && origin == view.origin)
+                && lilyframe_compiler::integrity::holds(src, false, known.as_bytes())
+            {
                 return Some(known.clone());
             }
             // (A page from the web names its files by their path from its origin, `/assets/a.js`, or by another origin's
@@ -1494,7 +1514,8 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                     return None;
                 }
                 // (`own` is a worker's own script, and an iframe's document.)
-                let what = if own.is_some() { AskedAs::Worker } else { AskedAs::Script };
+                let imported = CALLER.with(|c| c.get()) == REALM_WORKER;
+                let what = if own.is_some() { AskedAs::Worker } else if imported { AskedAs::Imported } else { AskedAs::Script };
                 let file = match module {
                     Some(_) => crate::electron::scheme_file(&file_asked(src, module)?)?,
                     None if document.is_some() => crate::electron::document_file(&address)?,
@@ -1503,7 +1524,8 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 if own.is_some() && !kept_at_its_origin(&address, &file) {
                     return None;
                 }
-                return lilyframe_compiler::held::read(&file).ok().map(decode_script);
+                let other = lilyframe_compiler::integrity::asks() && (crate::frames::origin_of(&address) != origin || !kept_at_its_origin(&address, &file));
+                return lilyframe_compiler::held::read(&file).ok().filter(|bytes| lilyframe_compiler::integrity::holds(&address, other, bytes)).map(decode_script);
             }
             // (No other name is a module's in a page from the web: its folder keeps what every page of its site was given.)
             if module.is_some() && crate::electron::network_page() {
@@ -1515,12 +1537,13 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // (Not for a worker: it runs in a world of its own, which the envelope given to this one would not reach.)
             if data.markers
                 && CALLER.with(|c| c.get()) != REALM_WORKER
+                && !lilyframe_compiler::integrity::asks()
                 && let Some((marker, envelope)) = bytecode_of_file(&root, &file)
             {
                 data.bytecode_files.push(envelope);
                 return Some(marker);
             }
-            std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok().map(decode_script)
+            std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok().filter(|bytes| lilyframe_compiler::integrity::holds(src, false, bytes)).map(decode_script)
         }
         // An iframe's document of the page's own origin, for the page's scripts, which reach it (`View::frame_document`: the
         // one its frame shows, asked for once): `{e: its element, url: its address, src: as written, name, policy: its
@@ -2016,14 +2039,22 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             if !name.starts_with("file:") && crate::electron::answers(&address) {
                 let find = || if module { crate::electron::scheme_file(&address) } else { lilyframe_compiler::site::scheme_file(&address) };
                 let file = match what { Some(what) => asking(what, find), None => find() };
-                let exists = file.is_some_and(|f| lilyframe_compiler::held::is_file(&f));
+                // (A sheet that is not the one its link says is none: `held`.)
+                let as_said = |f: &str| {
+                    !lilyframe_compiler::integrity::asks() || {
+                        let other = crate::frames::origin_of(&address) != asking_origin(view) || !kept_at_its_origin(&address, f);
+                        lilyframe_compiler::held::read(f).is_ok_and(|bytes| lilyframe_compiler::integrity::holds(&address, other, &bytes))
+                    }
+                };
+                let exists = file.is_some_and(|f| lilyframe_compiler::held::is_file(&f) && as_said(&f));
                 return Some(if exists { "1".into() } else { "0".into() });
             }
             let root = data.site_root.as_deref()?;
             let found = crate::files::within_site_granted(root, arg, &granted_fs)
                 .map(|p| std::path::PathBuf::from(&*lilyframe_compiler::site::os_path(&p)))
                 .or_else(|| (!granted_fs.is_empty()).then(|| crate::files::in_scope(&granted_fs, arg, true).ok()).flatten());
-            let exists = found.is_some_and(|p| p.is_file());
+            let as_said = |p: &std::path::Path| !lilyframe_compiler::integrity::asks() || std::fs::read(p).is_ok_and(|bytes| lilyframe_compiler::integrity::holds(arg, false, &bytes));
+            let exists = found.is_some_and(|p| p.is_file() && as_said(&p));
             Some(if exists { "1".into() } else { "0".into() })
         }
         // A canvas taken out of the page: its element's id. Its pixels and its texture go.

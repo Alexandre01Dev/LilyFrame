@@ -1,0 +1,532 @@
+{
+ "a script, right": "load a",
+ "a script, wrong": "error",
+ "a script, right 384": "load a",
+ "a script, right 512": "load a",
+ "a script, a letter off": "error",
+ "a script, the strongest wrong": "error",
+ "a script, the strongest right": "load a",
+ "a script, one of two": "load a",
+ "a script, none of two": "error",
+ "a script, malformed": "load a",
+ "a script, a word": "load a",
+ "a script, a kind it does not know": "load a",
+ "a script, an old kind": "load a",
+ "a script, empty": "load a",
+ "a script, spaces": "load a",
+ "a script, a malformed one and a right one": "load a",
+ "a script, a malformed one and a wrong one": "error",
+ "a script, with an option": "load a",
+ "a script, wrong with an option": "error",
+ "a script, in capitals": "load a",
+ "a script, for addresses": "load a",
+ "a script, without its end": "load a",
+ "a script, in lines": "load a",
+ "a script, nothing after its name": "load a",
+ "a script, wrong in capitals": "load a",
+ "a script, wrong for addresses": "error",
+ "a script, wrong without its end": "error",
+ "a script, too short": "error",
+ "a script, too short, and a right one": "error",
+ "a script, too many letters": "error",
+ "a script, glued": "load a",
+ "a script, an option without a letter": "error",
+ "a script, a space no space": "load a",
+ "a script with a mark": "load mark é",
+ "a script that is no UTF-8": "error",
+ "a script had before, wrong": "load b, error",
+ "a module, right": "load mod",
+ "a module, wrong": "error",
+ "a script at a data: address, wrong": "error",
+ "a script at a blob: address, wrong": "error",
+ "a script sent on, right": "load a",
+ "another site’s, right, without CORS": "error",
+ "another site’s, right, under CORS": "load a",
+ "another site’s, wrong, under CORS": "error",
+ "another site’s, right, CORS refused": "error",
+ "another site’s, a word, without CORS": "load a",
+ "another site’s, without a word": "load a",
+ "a sheet, right": "load 11px",
+ "a sheet, wrong": "error 0px",
+ "a sheet, malformed": "load 22px",
+ "another site’s sheet, without CORS": "error 0px",
+ "another site’s sheet, under CORS": "load 11px",
+ "another site’s sheet, wrong, under CORS": "error 0px",
+ "a fetch, right": "basic|200|true|false|/a|ran('a');|true|false",
+ "a fetch, wrong": "TypeError",
+ "a fetch, the strongest wrong": "TypeError",
+ "a fetch, malformed": "basic|200|true|false|/a|ran('a');|true|false",
+ "a fetch of another site, right": "cors|200|true|false|/a?cors|ran('a');|true|false",
+ "a fetch of another site, wrong": "TypeError",
+ "a fetch of another site, without CORS": "TypeError",
+ "a request says it": "x y|x|",
+ "redirect follow": "basic|200|true|true|/a|ran('a');|true|false",
+ "redirect follow, none came": "basic|200|true|false|/a|ran('a');|true|false",
+ "redirect follow, a post, 307": "basic|200|true|true|/a|ran('a');|true|false",
+ "redirect follow, to another site": "cors|200|true|true|/a?cors|ran('a');|true|false",
+ "redirect follow, from another site": "cors|200|true|true|/a?cors|ran('a');|true|false",
+ "redirect follow, from another site, refused": "TypeError",
+ "redirect follow, no-cors": "basic|200|true|true|/a|ran('a');|true|false",
+ "redirect follow, a status alone": "basic|304|false|false|/to?code=304||true|false",
+ "redirect error": "TypeError",
+ "redirect error, none came": "basic|200|true|false|/a|ran('a');|true|false",
+ "redirect error, a post, 307": "TypeError",
+ "redirect error, to another site": "TypeError",
+ "redirect error, from another site": "TypeError",
+ "redirect error, from another site, refused": "TypeError",
+ "redirect error, no-cors": "TypeError",
+ "redirect error, a status alone": "basic|304|false|false|/to?code=304||true|false",
+ "redirect manual": "opaqueredirect|0|false|false|/to?to=/a||false|true",
+ "redirect manual, none came": "basic|200|true|false|/a|ran('a');|true|false",
+ "redirect manual, a post, 307": "opaqueredirect|0|false|false|/to?code=307&to=/a||false|true",
+ "redirect manual, to another site": "opaqueredirect|0|false|false|/to?to=http%3A%2F%2FTHERE%2Fa%3Fcors||false|true",
+ "redirect manual, from another site": "opaqueredirect|0|false|false|/to?cors&to=%2Fa%3Fcors||false|true",
+ "redirect manual, from another site, refused": "TypeError",
+ "redirect manual, no-cors": "opaqueredirect|0|false|false|/to?to=/a||false|true",
+ "redirect manual, a status alone": "basic|304|false|false|/to?code=304||true|false",
+ "redirect, a word it does not know": "TypeError",
+ "redirect, what a request says": "error|follow",
+ "as none": {
+  "script": "load a",
+  "another site’s": "load a",
+  "module": "error",
+  "sheet": "load 11px",
+  "worker": "runs HERE",
+  "imported by a worker": "NetworkError"
+ },
+ "as none, nosniff": {
+  "script": "error",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "error 0px",
+  "worker": "error",
+  "imported by a worker": "NetworkError"
+ },
+ "as an empty type": {
+  "script": "load a",
+  "another site’s": "load a",
+  "module": "error",
+  "sheet": "load 11px",
+  "worker": "runs HERE",
+  "imported by a worker": "NetworkError"
+ },
+ "as an empty type, nosniff": {
+  "script": "error",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "error 0px",
+  "worker": "error",
+  "imported by a worker": "NetworkError"
+ },
+ "as text/javascript": {
+  "script": "load a",
+  "another site’s": "load a",
+  "module": "load mod",
+  "sheet": "load 0px",
+  "worker": "runs HERE",
+  "imported by a worker": "imported 1"
+ },
+ "as text/javascript, nosniff": {
+  "script": "load a",
+  "another site’s": "load a",
+  "module": "load mod",
+  "sheet": "error 0px",
+  "worker": "runs HERE",
+  "imported by a worker": "imported 1"
+ },
+ "as application/javascript; charset=utf-8": {
+  "script": "load a",
+  "another site’s": "load a",
+  "module": "load mod",
+  "sheet": "load 0px",
+  "worker": "runs HERE",
+  "imported by a worker": "imported 1"
+ },
+ "as application/javascript; charset=utf-8, nosniff": {
+  "script": "load a",
+  "another site’s": "load a",
+  "module": "load mod",
+  "sheet": "error 0px",
+  "worker": "runs HERE",
+  "imported by a worker": "imported 1"
+ },
+ "as application/x-javascript": {
+  "script": "load a",
+  "another site’s": "load a",
+  "module": "load mod",
+  "sheet": "load 0px",
+  "worker": "runs HERE",
+  "imported by a worker": "imported 1"
+ },
+ "as application/x-javascript, nosniff": {
+  "script": "load a",
+  "another site’s": "load a",
+  "module": "load mod",
+  "sheet": "error 0px",
+  "worker": "runs HERE",
+  "imported by a worker": "imported 1"
+ },
+ "as text/ecmascript": {
+  "script": "load a",
+  "another site’s": "load a",
+  "module": "load mod",
+  "sheet": "load 0px",
+  "worker": "runs HERE",
+  "imported by a worker": "imported 1"
+ },
+ "as text/ecmascript, nosniff": {
+  "script": "load a",
+  "another site’s": "load a",
+  "module": "load mod",
+  "sheet": "error 0px",
+  "worker": "runs HERE",
+  "imported by a worker": "imported 1"
+ },
+ "as text/plain": {
+  "script": "load a",
+  "another site’s": "load a",
+  "module": "error",
+  "sheet": "load 0px",
+  "worker": "runs HERE",
+  "imported by a worker": "NetworkError"
+ },
+ "as text/plain, nosniff": {
+  "script": "error",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "error 0px",
+  "worker": "error",
+  "imported by a worker": "NetworkError"
+ },
+ "as text/html": {
+  "script": "load a",
+  "another site’s": "load a",
+  "module": "error",
+  "sheet": "load 0px",
+  "worker": "runs HERE",
+  "imported by a worker": "NetworkError"
+ },
+ "as text/html, nosniff": {
+  "script": "error",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "error 0px",
+  "worker": "error",
+  "imported by a worker": "NetworkError"
+ },
+ "as text/xml": {
+  "script": "load a",
+  "another site’s": "load a",
+  "module": "error",
+  "sheet": "load 0px",
+  "worker": "runs HERE",
+  "imported by a worker": "NetworkError"
+ },
+ "as text/xml, nosniff": {
+  "script": "error",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "error 0px",
+  "worker": "error",
+  "imported by a worker": "NetworkError"
+ },
+ "as application/json": {
+  "script": "load a",
+  "another site’s": "load a",
+  "module": "error",
+  "sheet": "load 0px",
+  "worker": "runs HERE",
+  "imported by a worker": "NetworkError"
+ },
+ "as application/json, nosniff": {
+  "script": "error",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "error 0px",
+  "worker": "error",
+  "imported by a worker": "NetworkError"
+ },
+ "as application/octet-stream": {
+  "script": "load a",
+  "another site’s": "load a",
+  "module": "error",
+  "sheet": "load 0px",
+  "worker": "runs HERE",
+  "imported by a worker": "NetworkError"
+ },
+ "as application/octet-stream, nosniff": {
+  "script": "error",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "error 0px",
+  "worker": "error",
+  "imported by a worker": "NetworkError"
+ },
+ "as text/css": {
+  "script": "load a",
+  "another site’s": "load a",
+  "module": "error",
+  "sheet": "load 11px",
+  "worker": "runs HERE",
+  "imported by a worker": "NetworkError"
+ },
+ "as text/css, nosniff": {
+  "script": "error",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "load 11px",
+  "worker": "error",
+  "imported by a worker": "NetworkError"
+ },
+ "as image/png": {
+  "script": "error",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "load 0px",
+  "worker": "error",
+  "imported by a worker": "NetworkError"
+ },
+ "as image/png, nosniff": {
+  "script": "error",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "error 0px",
+  "worker": "error",
+  "imported by a worker": "NetworkError"
+ },
+ "as image/svg+xml": {
+  "script": "error",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "load 0px",
+  "worker": "error",
+  "imported by a worker": "NetworkError"
+ },
+ "as image/svg+xml, nosniff": {
+  "script": "error",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "error 0px",
+  "worker": "error",
+  "imported by a worker": "NetworkError"
+ },
+ "as IMAGE/GIF": {
+  "script": "error",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "load 0px",
+  "worker": "error",
+  "imported by a worker": "NetworkError"
+ },
+ "as IMAGE/GIF, nosniff": {
+  "script": "error",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "error 0px",
+  "worker": "error",
+  "imported by a worker": "NetworkError"
+ },
+ "as audio/mpeg": {
+  "script": "error",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "load 0px",
+  "worker": "error",
+  "imported by a worker": "NetworkError"
+ },
+ "as audio/mpeg, nosniff": {
+  "script": "error",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "error 0px",
+  "worker": "error",
+  "imported by a worker": "NetworkError"
+ },
+ "as video/mp4": {
+  "script": "error",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "load 0px",
+  "worker": "error",
+  "imported by a worker": "NetworkError"
+ },
+ "as video/mp4, nosniff": {
+  "script": "error",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "error 0px",
+  "worker": "error",
+  "imported by a worker": "NetworkError"
+ },
+ "as text/csv": {
+  "script": "error",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "load 0px",
+  "worker": "error",
+  "imported by a worker": "NetworkError"
+ },
+ "as text/csv, nosniff": {
+  "script": "error",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "error 0px",
+  "worker": "error",
+  "imported by a worker": "NetworkError"
+ },
+ "as font/woff2": {
+  "script": "load a",
+  "another site’s": "load a",
+  "module": "error",
+  "sheet": "load 0px",
+  "worker": "runs HERE",
+  "imported by a worker": "NetworkError"
+ },
+ "as font/woff2, nosniff": {
+  "script": "error",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "error 0px",
+  "worker": "error",
+  "imported by a worker": "NetworkError"
+ },
+ "as application/pdf": {
+  "script": "load a",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "load 0px",
+  "worker": "runs HERE",
+  "imported by a worker": "NetworkError"
+ },
+ "as application/pdf, nosniff": {
+  "script": "error",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "error 0px",
+  "worker": "error",
+  "imported by a worker": "NetworkError"
+ },
+ "as application/zip": {
+  "script": "load a",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "load 0px",
+  "worker": "runs HERE",
+  "imported by a worker": "NetworkError"
+ },
+ "as application/zip, nosniff": {
+  "script": "error",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "error 0px",
+  "worker": "error",
+  "imported by a worker": "NetworkError"
+ },
+ "as application/wasm": {
+  "script": "load a",
+  "another site’s": "load a",
+  "module": "error",
+  "sheet": "load 0px",
+  "worker": "runs HERE",
+  "imported by a worker": "NetworkError"
+ },
+ "as application/wasm, nosniff": {
+  "script": "error",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "error 0px",
+  "worker": "error",
+  "imported by a worker": "NetworkError"
+ },
+ "as multipart/form-data": {
+  "script": "load a",
+  "another site’s": "load a",
+  "module": "error",
+  "sheet": "load 0px",
+  "worker": "runs HERE",
+  "imported by a worker": "NetworkError"
+ },
+ "as multipart/form-data, nosniff": {
+  "script": "error",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "error 0px",
+  "worker": "error",
+  "imported by a worker": "NetworkError"
+ },
+ "as nonsense": {
+  "script": "load a",
+  "another site’s": "load a",
+  "module": "error",
+  "sheet": "load 11px",
+  "worker": "runs HERE",
+  "imported by a worker": "NetworkError"
+ },
+ "as nonsense, nosniff": {
+  "script": "error",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "error 0px",
+  "worker": "error",
+  "imported by a worker": "NetworkError"
+ },
+ "as text": {
+  "script": "load a",
+  "another site’s": "load a",
+  "module": "error",
+  "sheet": "load 11px",
+  "worker": "runs HERE",
+  "imported by a worker": "NetworkError"
+ },
+ "as text, nosniff": {
+  "script": "error",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "error 0px",
+  "worker": "error",
+  "imported by a worker": "NetworkError"
+ },
+ "as binary/octet-stream": {
+  "script": "load a",
+  "another site’s": "load a",
+  "module": "error",
+  "sheet": "load 0px",
+  "worker": "runs HERE",
+  "imported by a worker": "NetworkError"
+ },
+ "as binary/octet-stream, nosniff": {
+  "script": "error",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "error 0px",
+  "worker": "error",
+  "imported by a worker": "NetworkError"
+ },
+ "as application/x-sh": {
+  "script": "load a",
+  "another site’s": "load a",
+  "module": "error",
+  "sheet": "load 0px",
+  "worker": "runs HERE",
+  "imported by a worker": "NetworkError"
+ },
+ "as application/x-sh, nosniff": {
+  "script": "error",
+  "another site’s": "error",
+  "module": "error",
+  "sheet": "error 0px",
+  "worker": "error",
+  "imported by a worker": "NetworkError"
+ },
+ "a worker of this site": "runs, runs HERE",
+ "a worker of another site": "refused at once: SecurityError",
+ "a worker of another site, under CORS": "refused at once: SecurityError",
+ "a module worker of another site, under CORS": "refused at once: SecurityError",
+ "a worker sent on to another site": "Event",
+ "a module worker sent on to another site": "Event",
+ "a worker at a data: address": "runs, runs null",
+ "a worker at a blob: address": "runs, runs HERE",
+ "a worker at a file": "refused at once: SecurityError",
+ "a worker at no address": "refused at once: SyntaxError",
+ "a page in quirks mode, its sheets by their types": "BackCompat, o0 33px, e0 0px, o1 33px, e1 33px, o2 0px, e2 0px"
+}

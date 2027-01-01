@@ -25,7 +25,7 @@
 
   // (Its own scope: only these names are the DOM's.)
   const { cryptoObject, Crypto, SubtleCrypto, CryptoKey, isCryptoKey, cloneCryptoKey, applySecureContext, frameSecureContext,
-    workerCrypto, systemUUID, parkCryptoKey, claimCryptoKey, pageSecureContext, lowerSecureContext } = (() => {
+    workerCrypto, systemUUID, digestOf, parkCryptoKey, claimCryptoKey, pageSecureContext, lowerSecureContext } = (() => {
     // This realm's secure context as its parent decided it when it made the realm (__lily_new_realm's fourth argument;
     // none at the top, where the host's first __lily_load decides).
     const realmSecure = globalThis.__lily_realm_secure === true;
@@ -134,6 +134,12 @@
       const r = R(cryptoNative, N, [op, a1, a2, a3, a4, a5]);
       if (typeof r === 'string') throw systemFailure(r);
       return r;
+    }
+    // The digest of bytes for the bridge itself, secure context or not (a fetch's `integrity`, 07-window.js): `sha256`, `sha384`, `sha512`.
+    function digestOf(kind, bytes) {
+      const p = record();
+      p.hash = kind === 'sha256' ? 'SHA-256' : kind === 'sha384' ? 'SHA-384' : 'SHA-512';
+      return native('digest', toJson(p), bytes)[0];
     }
     // A version 4 UUID from the system's CSPRNG, made natively (blob: URLs and form boundaries take it here).
     function systemUUID() {
@@ -838,7 +844,7 @@
 
     return {
       cryptoObject: main.cryptoObject, Crypto: main.Crypto, SubtleCrypto: main.SubtleCrypto, CryptoKey: main.CryptoKey, isCryptoKey,
-      cloneCryptoKey, applySecureContext, frameSecureContext, workerCrypto, systemUUID, parkCryptoKey, claimCryptoKey,
+      cloneCryptoKey, applySecureContext, frameSecureContext, workerCrypto, systemUUID, digestOf, parkCryptoKey, claimCryptoKey,
       // This realm's secure context as decided (a worker's realm is given its page's: 0865-workers.js), and lowered
       // there when its page's is (a later load at an untrustworthy address).
       pageSecureContext: () => main.secure,

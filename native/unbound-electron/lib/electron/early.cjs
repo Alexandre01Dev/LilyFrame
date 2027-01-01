@@ -167,6 +167,7 @@ class Early {
     this._decode = undefined;
     this.page = null;
     this.headers = {};
+    this._first = '';
   }
   head(url, status, headers) {
     this._end();
@@ -176,6 +177,7 @@ class Early {
     if ((status >= 300 && status < 400) || status === 204 || !/^\s*text\/html\b/i.test(String(headers['content-type'] || ''))) return;
     const decode = decoder(headers['content-encoding']);
     if (decode === null) return;
+    this._first = '';
     this._read = headReader(url, (address, kind, said) => {
       if (this._files.has(address)) return;
       const asked = this._ask(address, kind, url, said);
@@ -194,8 +196,15 @@ class Early {
     else this._text(chunk);
   }
   _text(bytes) {
+    const text = bytes.toString('latin1');
+    // (Its doctype comes before any file it names.)
+    if (this._first.length < 4096) this._first += text.slice(0, 4096);
     // (An address outside ASCII is written in the page's own encoding: left to its parser.)
-    if (this._read && !this._read(bytes.toString('latin1'))) this._end();
+    if (this._read && !this._read(text)) this._end();
+  }
+  /** Whether the page that comes is in quirks mode (served-as.cjs). */
+  get quirks() {
+    return require('./served-as.cjs').inQuirks(Buffer.from(this._first, 'latin1'));
   }
   _end() {
     this._read = null;

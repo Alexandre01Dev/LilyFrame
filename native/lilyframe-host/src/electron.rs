@@ -3304,7 +3304,7 @@ mod tests {
     fn a_request_says_what_its_file_is_for() {
         use lilyframe_compiler::site::{AskedAs, asking};
         let asked = |name: &str| protocol_request(name).replace(r#"{"t":"protocol","url":"https://a.example/x.png""#, "");
-        for what in [AskedAs::Style, AskedAs::Script, AskedAs::Worker, AskedAs::Font, AskedAs::Video, AskedAs::Audio] {
+        for what in [AskedAs::Style, AskedAs::Script, AskedAs::Worker, AskedAs::Imported, AskedAs::Font, AskedAs::Video, AskedAs::Audio] {
             assert_eq!(asking(what, || asked("https://a.example/x.png")), format!(r#","for":"{}"}}"#, what.word()));
             assert_eq!(asking(what, || asked("image\nhttps://a.example/x.png")), r#","image":"no-cors"}"#);
         }

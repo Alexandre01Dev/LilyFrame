@@ -577,7 +577,12 @@
     constructor(url, options = {}) {
       super();
       if (arguments.length === 0) throw new TypeError("Failed to construct 'Worker': 1 argument required, but only 0 present.");
-      const href = new URL(String(url), documentBaseURL(N.main())).href;
+      let href;
+      try { href = new URL(String(url), documentBaseURL(N.main())).href; } catch { throw fail('SyntaxError', `Failed to construct 'Worker': '${url}' is not a valid URL.`); }
+      // (Of this page's own origin alone: the host gives no other either, `own`, and a browser says so at once.)
+      if (!/^(?:blob|data):/i.test(href) && (shared.network === true || corsPage) && originOfAddress(href) !== ownOrigin()) {
+        throw fail('SecurityError', `Failed to construct 'Worker': Script at '${href}' cannot be accessed from origin '${ownOrigin()}'.`);
+      }
       const type = options && options.type === 'module' ? 'module' : 'classic';
       const name = options && options.name !== undefined ? String(options.name) : '';
       const [mine, theirs] = hostJson('lily.port.pair');
@@ -603,7 +608,12 @@
         if (state.closed) return;
         const source = workerScriptText(href, true);
         // (No world is asked for: the end handed to it is taken back, with what was posted to it. ports.rs, W4.)
-        if (source === undefined) { closeNative(theirs); failed(new Error(`${href} could not be loaded`)); return; }
+        if (source === undefined) {
+          closeNative(theirs);
+          hostCall('console', '[' + hostString('error') + ',' + hostString(`Worker ${href}: ${href} could not be loaded`) + ']');
+          fireEvent(worker, new Event('error', { cancelable: true }));
+          return;
+        }
         try {
           // Its secure context the page's, as Web Crypto decided it (076-crypto.js). The options written here, of
           // primitives: no toJSON of the page's is asked of anything.

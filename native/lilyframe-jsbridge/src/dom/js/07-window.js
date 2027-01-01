@@ -1623,12 +1623,12 @@
   };
   class Request {
     constructor(input, init = {}) {
-      let url, method = 'GET', headers, body = null, signal = null, credentials = 'same-origin', mode = 'cors', cache = 'default', redirect = 'follow', keepalive = false;
+      let url, method = 'GET', headers, body = null, signal = null, credentials = 'same-origin', mode = 'cors', cache = 'default', redirect = 'follow', keepalive = false, integrity = '';
       let referrer = 'about:client', referrerPolicy = '';
       let inputStream;
       if (input instanceof Request) {
         const s = requestState.get(input);
-        ({ url, method, credentials, mode, cache, redirect, keepalive } = s);
+        ({ url, method, credentials, mode, cache, redirect, keepalive, integrity } = s);
         // (Made again with anything else, it comes from this page again, by its policy.)
         if (Object.keys(init).length === 0) ({ referrer, referrerPolicy } = s);
         headers = new Headers(s.headers);
@@ -1648,7 +1648,11 @@
       if (init.credentials !== undefined) credentials = init.credentials;
       if (init.mode !== undefined) mode = init.mode;
       if (init.cache !== undefined) cache = init.cache;
-      if (init.redirect !== undefined) redirect = init.redirect;
+      if (init.redirect !== undefined) {
+        redirect = String(init.redirect);
+        if (!/^(?:follow|error|manual)$/.test(redirect)) throw new TypeError(`Failed to construct 'Request': Failed to read the 'redirect' property from 'RequestInit': The provided value '${redirect}' is not a valid enum value of type RequestRedirect.`);
+      }
+      if (init.integrity !== undefined) integrity = String(init.integrity);
       if (init.keepalive !== undefined) keepalive = !!init.keepalive;
       if (init.referrer !== undefined) referrer = referrerGiven(String(init.referrer));
       if (init.referrerPolicy !== undefined) {
@@ -1665,7 +1669,7 @@
         b = extractBody(init.body);
         if (b.type && !headers.has('content-type')) headers.set('content-type', b.type);
       }
-      requestState.set(this, { url, method, headers, signal: signal || new AbortController().signal, credentials, mode, cache, redirect, keepalive, referrer, referrerPolicy });
+      requestState.set(this, { url, method, headers, signal: signal || new AbortController().signal, credentials, mode, cache, redirect, keepalive, integrity, referrer, referrerPolicy });
       bodies.set(this, { bytes: b.bytes, used: false, stream: b.stream });
     }
     get url() { return requestState.get(this).url; }
@@ -1677,6 +1681,7 @@
     get cache() { return requestState.get(this).cache; }
     get redirect() { return requestState.get(this).redirect; }
     get keepalive() { return requestState.get(this).keepalive; }
+    get integrity() { return requestState.get(this).integrity; }
     get referrer() { return requestState.get(this).referrer; }
     get referrerPolicy() { return requestState.get(this).referrerPolicy; }
     get destination() { return ''; }
@@ -1855,11 +1860,42 @@
     keptAlive += size;
     return () => { keptAlive -= size; size = 0; };
   }
+  // The hashes that count of what a request says its answer is (`integrity`), the strongest kind's: lilyframe-compiler's integrity.rs; null for none.
+  function integrityKinds(said) {
+    let kind = null, all = [];
+    for (const word of said.split(/[ \t\n\f\r]+/)) {
+      const m = /^(sha256|sha384|sha512)-([A-Za-z0-9+/_-]+)={0,2}(?:\?.*)?$/.exec(word);
+      if (!m || (kind !== null && m[1] < kind)) continue;
+      if (m[1] !== kind) { kind = m[1]; all = []; }
+      all.push(m[2].replace(/-/g, '+').replace(/_/g, '/'));
+    }
+    return kind === null ? null : { kind, all };
+  }
+  async function heldResponse(response, { kind, all }) {
+    const state = responseState.get(response), body = bodies.get(response);
+    if (state.type === 'opaque' || state.type === 'opaqueredirect') throw new TypeError('Failed to fetch');
+    const bytes = (body.stream !== undefined ? await readAllBytes(body.stream) : body.bytes) ?? new Uint8Array(0);
+    const is = base64Of(new Uint8Array(digestOf(kind, bytes)));
+    if (!all.includes(is.replace(/=+$/, ''))) {
+      hostCall('console', ['error', `Failed to find a valid digest in the 'integrity' attribute for resource '${state.url}' with computed ${kind.replace('sha', 'SHA-')} integrity '${is}'. The resource has been blocked.`]);
+      throw new TypeError('Failed to fetch');
+    }
+    bodies.set(response, { bytes, used: false, stream: undefined });
+    return response;
+  }
   function fetch(input, init) {
     let request;
     try { request = new Request(input, init); } catch (e) { return Promise.reject(e); }
     const s = requestState.get(request);
     if (s.signal.aborted) return Promise.reject(s.signal.reason);
+    // (Held to a hash (`integrity`): given once it is whole and has it. What nobody may look at has none.)
+    const kinds = integrityKinds(s.integrity);
+    if (kinds !== null) {
+      if (s.mode === 'no-cors' && !/^(?:blob|data):/i.test(s.url) && originOfAddress(s.url) !== ownOrigin()) return Promise.reject(new TypeError('Failed to fetch'));
+      const plain = new Request(request);
+      requestState.get(plain).integrity = '';
+      return fetch(plain).then((response) => heldResponse(response, kinds));
+    }
     // Another origin over the network, when the host granted it (076-net.js): from the page as it is now, not once its body is read.
     const overNet = netRoute(s.url, s), from = overNet ? asksFrom(s) : null;
     return new Promise((resolve, reject) => {
@@ -1903,7 +1939,7 @@
         }
         queueTask(() => fetchFromHost(bytes));
       }, (e) => { if (!done) { done = true; reject(e); } });
-      const extra = { credentials: s.credentials, mode: s.mode, ...(s.cache === 'default' ? {} : { cache: s.cache }), ...(s.keepalive ? { keepalive: true } : {}), ...referrerSaid(s) };
+      const extra = { credentials: s.credentials, mode: s.mode, ...(s.cache === 'default' ? {} : { cache: s.cache }), ...(s.redirect === 'follow' ? {} : { redirect: s.redirect }), ...(s.keepalive ? { keepalive: true } : {}), ...referrerSaid(s) };
       const fetchFromHost = (bytes) => {
         if (done) return;
         done = true;
@@ -1914,9 +1950,10 @@
         const response = new Response(null, { status: r.status < 200 || r.status > 599 ? 200 : r.status, statusText: r.statusText, headers: r.headers });
         const rs = responseState.get(response);
         rs.status = r.status;
-        rs.type = r.type === 'cors' || r.type === 'opaque' ? r.type : 'basic';
+        rs.type = r.type === 'cors' || r.type === 'opaque' || r.type === 'opaqueredirect' ? r.type : 'basic';
         rs.url = rs.type === 'opaque' ? '' : r.url || s.url;
         if (r.redirected) rs.redirected = true;
+        if (rs.type === 'opaqueredirect') { resolve(response); return; }
         Object.assign(bodies.get(response), { bytes: r.bytes, own: r.own });
         resolve(response);
       };

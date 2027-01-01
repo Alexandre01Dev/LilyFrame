@@ -159,6 +159,15 @@ pub struct Request {
     pub asker: Option<Asker>,
     /// The application's word, but not its choice of address: it leads to the web only.
     pub away: bool,
+    pub redirect: Redirect,
+}
+
+/// What a page's own request wants of a redirect: that it be followed; that there be none; or to be told that there is one, never where it leads.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Redirect {
+    Follow,
+    Error,
+    Told,
 }
 
 pub struct Answer {
@@ -173,6 +182,8 @@ pub struct Answer {
     pub referrer: String,
     /// The document that came is where the application itself took the view, on this machine or the local network.
     pub home: Option<Url>,
+    /// It is a redirect, told and not followed (`Redirect::Told`).
+    pub sent_on: bool,
     /// One of the addresses on the way was not this machine's and came by http: anybody there could have written the answer.
     pub plain: bool,
 }
@@ -307,8 +318,16 @@ pub fn fetch(web: &Web, mut r: Request, given_up: &AtomicBool) -> Result<Answer,
         let Some(location) = location else {
             let home = home.filter(|_| net::is_near_here(&url, head.remote)).map(|_| url.clone());
             let (fragment, referrer) = (r.fragment, referrer.unwrap_or_default());
-            return Ok(Answer { url, fragment, head, body, redirected, crossed: crossing.crossed, referrer, home, plain });
+            return Ok(Answer { url, fragment, head, body, redirected, crossed: crossing.crossed, referrer, home, plain, sent_on: false });
         };
+        match r.redirect {
+            Redirect::Follow => {}
+            Redirect::Error => return Err(format!("{}: a redirect, and its page wants none", url.origin())),
+            Redirect::Told => {
+                let (fragment, referrer) = (r.fragment, referrer.unwrap_or_default());
+                return Ok(Answer { url, fragment, head, body, redirected, crossed: crossing.crossed, referrer, home: None, plain, sent_on: true });
+            }
+        }
         if location.len() > net::LONGEST_ADDRESS {
             return Err(format!("{}: a redirect to an address that is too long", url.origin()));
         }
@@ -571,6 +590,7 @@ mod tests {
             referrer,
             home: None,
             plain: false,
+            sent_on: false,
         }
     }
 
