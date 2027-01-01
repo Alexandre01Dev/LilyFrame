@@ -18,6 +18,10 @@ The guide: https://github.com/Alexandre01Dev/LilyFrame/tree/main/bindings/avalon
 native library, which needs clang (`xcode-select --install`) on the machine that makes it and nothing on the one that runs it. Open
 `Source="page/hud.html"`, the folder `page` copied beside the program as `counter.html` is. Its `extern "app" fun` are what your program defines.
 
+**See it as you edit.** While you write the page, open its source instead: `Source="hud.fletx" Watch="True"`.
+Each save is there in the running program, its values kept. `frog` is on the PATH, or named by `$LILYFRAME_FROG`. A save takes the seconds
+clang needs, or half a second with a frog that comes with `libfletvm_dom`.
+
 **Where to take the kit.** `frog embed --for avalonia` brings these same files and checks them. Downloaded with a browser, macOS may refuse
 the libraries: they are not signed with an Apple certificate yet. Compare the archive's SHA-256 with the one its page gives
 (`shasum -a 256 <the .zip>`), then `xattr -dr com.apple.quarantine .` in this folder takes off the browser's mark.

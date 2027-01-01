@@ -18,6 +18,10 @@ Licences: `LICENSE` (LilyFrame) and `THIRD-PARTY-NOTICES.txt` (what the librarie
 native library, which needs clang (`xcode-select --install`) on the machine that makes it and nothing on the one that runs it. Open
 `lfe_view_open(page, "/…/page/hud.html")`. Its `extern "app" fun` are what your program defines.
 
+**See it as you edit.** While you write the page, open its source instead: `LFE_VIEW_WATCH` in the options' `flags`, then `lfe_view_open(page, "/…/hud.fletx")`.
+Each save is there in the running program, its values kept. `frog` is on the PATH, or named by `$LILYFRAME_FROG`. A save takes the seconds
+clang needs, or half a second with a frog that comes with `libfletvm_dom`.
+
 **Where to take the kit.** `frog embed --for c` brings these same files and checks them. Downloaded with a browser, macOS may refuse
 the libraries: they are not signed with an Apple certificate yet. Compare the archive's SHA-256 with the one its page gives
 (`shasum -a 256 <the .zip>`), then `xattr -dr com.apple.quarantine .` in this folder takes off the browser's mark.
