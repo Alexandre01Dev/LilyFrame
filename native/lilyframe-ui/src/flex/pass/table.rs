@@ -3302,21 +3302,6 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         Ok(record)
     }
 
-    /// Two layouts of a box are the same, box for box.
-    #[cfg(test)]
-    fn assert_laid_alike(&self, one: u32, other: u32) {
-        let (a, b) = (self.ws.records[one as usize], self.ws.records[other as usize]);
-        let said = |r: &BoxRecord| {
-            let last = self.ws.last_baseline(r).map(f64::to_bits);
-            ([r.x, r.y, r.width, r.height, r.baseline].map(f64::to_bits), last, r.node, r.child_count, r.columns, r.marks, r.flags, r.padding, r.margins)
-        };
-        assert_eq!(said(&a), said(&b), "a cell laid out once or twice");
-        for index in 0..a.child_count as usize {
-            let child = |r: &BoxRecord| self.ws.record_children[r.children as usize + index];
-            self.assert_laid_alike(child(&a), child(&b));
-        }
-    }
-
     /// Where a row group without rows (`node`, its rows to start at `before`) is: where the next rows would start,
     /// without the spacing before them (as Blink, table_layout_algorithm.cc @158.0.8127.100: "There were no children
     /// inside. Omit the border-spacing"): below the rows before it, else at the grid's top.

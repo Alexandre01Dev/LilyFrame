@@ -15,6 +15,7 @@ use crate::text::{Font, FontMetrics, TextStyle};
 mod nesting;
 mod squashed_text;
 mod turned_parts;
+mod under_floats;
 mod wrapped_boxes;
 
 /// The text tests' font: 16 px, letters 8, digits 7, space 4; ascent 12, descent -4, line gap 2 (lines of 18).
