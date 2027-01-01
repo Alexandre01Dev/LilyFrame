@@ -641,6 +641,11 @@ build's folder>`).
 `LFJS_V8_FLAGS` gives V8 flags to every world of the process, separated by spaces, as Chromium's `--js-flags`
 (`LFJS_V8_FLAGS="--expose-gc --max-semi-space-size=1"`). V8 reads them once, before its first world: a heap's sizes are
 set when it is made. unbound-electron passes an Electron app's `--js-flags` to its windows' pages this way.
+The bridge gives one itself, before them: `--no-turboshaft-loop-unrolling`. A loop V8 15.2 unrolls is no longer
+stopped at its budget nor at its memory limit when what it does at each turn is a call to V8's own code
+(`for (;;) new Array(1000)`). Its price on loops of numbers is 0 to 11 %, but 77 % on a 4 x 4 matrix product written as
+three loops of 4: written flat, that one costs the same as before, and is faster than the loops ever were (2.7 times).
+Tests: `a_loop_is_stopped_at_its_time_whatever_it_does`, `a_loop_is_stopped_at_its_memory_whatever_it_keeps`.
 
 Under V8 (`src/wasm.js` over V8's own, run in every context: a page's, an iframe's realm, a worker's; `src/wasm.rs`
 reads and changes the module's bytes first):

@@ -2434,6 +2434,62 @@ fn an_endless_script_is_stopped_and_the_world_goes_on() {
 }
 
 /// `alert`, `confirm` and `prompt` wait for the user and give their answer; that time is not the script's, which its budget
+/// How a script of a world of its own ends, of this memory and with this time: its status, its error. (A world each: what V8 optimizes,
+/// and when, depends on what ran before.)
+#[cfg(feature = "v8")]
+fn ended(code: &str, memory: usize, budget: u32) -> (c_int, String) {
+    let w = World::with_memory(memory);
+    unsafe { lfjs_set_budget(w.js, budget) };
+    let code = format!("{{ {code} }}");
+    let status = unsafe { lfjs_eval(w.js, code.as_ptr().cast(), code.len(), c"loop.js".as_ptr(), 0) };
+    (status, w.error())
+}
+
+/// A loop that never ends is stopped at its time, whatever it does at each turn: once V8's last optimizer had unrolled it, one that
+/// makes an array of a thousand, or sorts one, was not.
+#[test]
+#[cfg(feature = "v8")]
+fn a_loop_is_stopped_at_its_time_whatever_it_does() {
+    for code in [
+        "for (;;) globalThis.last = new Array(1000)",
+        "for (;;) globalThis.last = new Array(1000).fill(0)",
+        "for (let i = 0; i < 1e13; i++) globalThis.last = new Array(1000)",
+        "let n = 0; do { globalThis.last = new Array(300).fill(n) } while (++n)",
+        "let n = 0; while (true) { const a = new Array(500); a[0] = n++; globalThis.last = a }",
+        "const make = Array.bind(null, 1000); for (;;) globalThis.last = make()",
+        "const a = Array.from({ length: 1000 }, (_, i) => i); for (;;) a.sort((x, y) => y - x)",
+        "const work = (n) => { for (let i = 0; i < n; i++) globalThis.last = new Array(1000) }; for (let k = 0; k < 20000; k++) work(3); work(Infinity)",
+        "for (;;) for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) globalThis.last = new Array(1000)",
+        "const o = {}; for (let n = 0;; n++) o[n & 1023] = { n, a: new Array(200) }",
+        "const a = new Float64Array(1024); for (;;) for (let i = 0; i < 1024; i++) a[i] += i * 0.5",
+        "let s = ''; for (;;) { s += 'x'; if (s.length > 1e5) s = '' }",
+        "let x = 0; for (;;) x = (x * 31 + 7) | 0",
+    ] {
+        let (status, error) = ended(code, 64 << 20, 300);
+        assert_eq!(status, LFJS_INTERRUPTED, "{code}: {error}");
+        assert!(!error.contains("memory"), "{code}: {error}");
+    }
+}
+
+/// So is one that keeps all it makes, at its memory: it went on to all that the computer had.
+#[test]
+#[cfg(feature = "v8")]
+fn a_loop_is_stopped_at_its_memory_whatever_it_keeps() {
+    for (code, says) in [
+        ("const kept = []; for (;;) kept.push(new Array(1000))", "out of memory"),
+        ("const kept = []; for (;;) kept.push(new Array(1000).fill(0).map((_, i) => ({ i })))", "out of memory"),
+        ("const kept = {}; for (let n = 0;; n++) kept['k' + n] = new Array(100)", "out of memory"),
+        ("const kept = []; for (;;) for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) kept.push(new Array(500))", "out of memory"),
+        // (What its host's memory holds is refused, and the script told.)
+        ("const kept = []; for (;;) kept.push(new Float64Array(1000))", "allocation failed"),
+        ("let s = ''; for (let n = 0;; n++) { s += n; if (n % 200000 === 0) s.charCodeAt(0) }", ""),
+    ] {
+        // (Its time is the net of this test: a loop that passed its memory would take all there is.)
+        let (status, error) = ended(code, 64 << 20, 20_000);
+        assert!(status != LFJS_OK && error.contains(says) && !error.contains("ran for"), "{code}: {status} {error}");
+    }
+}
+
 /// stops all the same afterwards.
 #[test]
 fn a_script_waits_for_the_users_answer() {
