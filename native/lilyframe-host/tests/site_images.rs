@@ -408,30 +408,34 @@ fn large_images_drawn_small_are_decoded_off_the_frame_and_uploaded_small() {
     std::fs::remove_dir_all(&other).ok();
 }
 
-/// The page's budgets: past `PAGE_DECODED_PIXELS` decoded, or `PAGE_TEXTURE_PIXELS` held by its textures, an image is
-/// not shown (and not asked for again); the others are.
+/// What a page shows at once has an end, `PAGE_TEXTURE_PIXELS`: past it an image is not shown, and not decoded again at each frame; once
+/// another is gone, it is.
 #[test]
-fn a_page_past_its_budgets_shows_no_more_images() {
+fn a_page_shows_at_once_no_more_than_its_room_and_the_rest_once_there_is() {
     if !windows() {
         return;
     }
     let files = [("a.png", png([200, 30, 30, 255])), ("b.png", png([30, 200, 30, 255])), ("c.png", png([30, 30, 200, 255]))];
     let body = "<img src=a.png width=40 height=40><img src=b.png width=40 height=40><img src=c.png width=40 height=40>";
-    // Its textures' budget: room for one image of 2 by 2 and no more.
+    // Room for one image of 2 by 2 and no more.
     let (base, mut view, mut host) = site_of("budget", &files, body);
-    host.images.raster_texture_pixels = lilyframe_host::images::PAGE_TEXTURE_PIXELS - 5;
+    let most = host.images.most_raster_pixels;
+    host.images.raster_texture_pixels = most - 5;
     frames(&mut view, &mut host);
     assert_eq!(host.uploads.len(), 1, "one image within what is left: {:?}", host.uploads);
     let after = host.images.raster_decoded_pixels;
     frames(&mut view, &mut host);
     assert_eq!((host.uploads.len(), host.images.raster_decoded_pixels), (1, after), "those refused are not decoded again");
-    std::fs::remove_dir_all(&base).ok();
-    // Its decodes' budget: spent but for one image.
-    let (base, mut view, mut host) = site_of("budget-decoded", &files, body);
-    host.images.raster_decoded_pixels = lilyframe_host::images::PAGE_DECODED_PIXELS - 5;
+    // Another page's worth of textures goes.
+    host.images.raster_texture_pixels = 4;
     frames(&mut view, &mut host);
-    assert_eq!(host.uploads.len(), 1, "{:?}", host.uploads);
-    assert_eq!(host.images.raster_decoded_pixels, lilyframe_host::images::PAGE_DECODED_PIXELS - 1);
+    assert_eq!(host.uploads.len(), 3, "there is room: {:?}", host.uploads);
+    std::fs::remove_dir_all(&base).ok();
+    // However much it decoded before.
+    let (base, mut view, mut host) = site_of("budget-decoded", &files, body);
+    host.images.raster_decoded_pixels = 1 << 50;
+    frames(&mut view, &mut host);
+    assert_eq!(host.uploads.len(), 3, "{:?}", host.uploads);
     std::fs::remove_dir_all(&base).ok();
 }
 

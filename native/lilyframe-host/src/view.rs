@@ -224,6 +224,11 @@ pub trait Host: Textures {
     fn image_pending(&self, _key: &str) -> bool {
         false
     }
+    /// Whether the image under `key` was just refused: the page shows more at once than its textures may hold
+    /// (`ImageStore::take_refused`). Said once each time, for the page to be told.
+    fn image_refused(&mut self, _key: &str) -> bool {
+        false
+    }
     /// The texture a raster (a sized SVG's key) is shown at, when this host draws the svgs that change at each frame on
     /// other threads (`svg_late`).
     fn late_raster(&self, _key: &str) -> Option<ImageTexture> {
@@ -8578,6 +8583,9 @@ impl View {
                 self.show_raster(host, n, &tracked, &key);
             }
             let Some(texture) = texture.filter(|t| t.texture != 0) else {
+                if host.image_refused(&key) {
+                    self.lazy.refused.push(((!image.is_background).then_some(n), image.address.to_string()));
+                }
                 if crate::images::trace_images() && !host.image_pending(&key) {
                     crate::images::trace_image!("textureless", key, "{}: sized, but no texture and none on its way (nothing drawn)", crate::images::traced(&image.address));
                 }

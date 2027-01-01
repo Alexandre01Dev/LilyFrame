@@ -205,6 +205,10 @@ impl Host for CpuHost {
         self.images.pending(key)
     }
 
+    fn image_refused(&mut self, key: &str) -> bool {
+        self.images.take_refused(key)
+    }
+
     fn pictures_ahead(&mut self, on: bool) -> bool {
         self.images.ahead = on;
         true

@@ -1458,6 +1458,10 @@ impl Host for EngineHost<'_> {
         self.images.pending(key)
     }
 
+    fn image_refused(&mut self, key: &str) -> bool {
+        self.images.take_refused(key)
+    }
+
     fn image_meanwhile(&mut self, key: &str) -> Option<ImageTexture> {
         self.images.meanwhile(key)
     }
