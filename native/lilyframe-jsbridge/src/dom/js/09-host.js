@@ -3426,6 +3426,8 @@
     __lily_frame_step(text) { setFrameStep(+text); return ''; },
     // The page's clock now, before a script runs outside a pump (an event, a message of the main process).
     __lily_clock(text) { setClock(+text || 0); return ''; },
+    // What the page waits for comes at once, the clock standing still (a film's frame): "1" when there was something.
+    __lily_hasten() { return hasten(); },
     __lily_pump(text) { invalidateLayoutCache(); return toldDue = pump(+text || 0); },
     __lily_next() { return toldDue = nextDue(); },
     __lily_net_close() { netCloseRealm(); return ''; },

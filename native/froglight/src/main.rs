@@ -6925,7 +6925,11 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             let says = s.call_function(w, &mut view, "__froglight_frame_waits", "");
             if !g.page_is_ready(&says) {
                 let since = Instant::now();
-                lilyframe_host::images::wait_decoded(ended, Duration::from_millis(2));
+                // (Nothing on its way that takes a time of its own: what the page waits for is time itself, which stands still.)
+                let coming = !wanted_names.is_empty() || host.images.pending_count() > 0 || s.awaits(w as &mut dyn lilyframe_host::scripts::JsWorld);
+                if coming || !s.hasten(w, &mut view) {
+                    lilyframe_host::images::wait_decoded(ended, Duration::from_millis(2));
+                }
                 g.waited[1] += ms_since(since, Instant::now());
                 continue;
             }

@@ -8443,3 +8443,33 @@ fn what_a_world_uses_is_said_without_going_through_it() {
     // (Going through them took some 5 ms a time.)
     assert!(from.elapsed().as_millis() < 1000, "{:?} for a thousand", from.elapsed());
 }
+
+/// A film's frame that waits for its page's promise, its clock standing still: the page's next frame and its next timer come at
+/// once, one after the other, at the time it is; what comes again and again by itself does not.
+#[test]
+fn what_a_page_waits_for_comes_while_its_clock_stands_still() {
+    let mut w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        "globalThis.said = []; const t = performance.now();
+         const loop = (at) => { said.push('frame ' + (Math.abs(at - t) <= 1)); requestAnimationFrame(loop); };
+         requestAnimationFrame(loop);
+         setTimeout(() => said.push('timer ' + (Math.abs(performance.now() - t) <= 1)), 5000);
+         setInterval(() => said.push('interval'), 1000);",
+    );
+    w.call("__lily_pump", "0");
+    w.eval("said.length = 0");
+    for _ in 0..4 {
+        w.call("__lily_pump", "0");
+    }
+    assert_eq!(w.eval("said.join()"), "", "nothing is due");
+    for _ in 0..4 {
+        assert_eq!(w.call("__lily_hasten", ""), "1");
+        w.call("__lily_pump", "0");
+    }
+    assert_eq!(w.eval("said.join()"), "frame true,timer true,frame true,frame true");
+    // (And the clock goes on as it did.)
+    w.call("__lily_pump", "1100");
+    assert!(w.eval("said.join()").contains("interval"));
+}
