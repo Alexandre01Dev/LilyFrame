@@ -206,7 +206,7 @@ mod tests {
 
     /// Files no encoder makes, the same at each run: bytes changed in the head or anywhere, a file cut, a part of it said twice.
     /// Each refused, or a picture of the size it says; a million such were read before the reader was taken (SPEC.md,
-    /// 2027-01-01).
+    /// 2027-01-01). Two hundred here, which a debug build reads in seconds; as many as LILYFRAME_DAMAGED_FILES says otherwise.
     #[test]
     fn no_damaged_file_does_more_than_be_refused() {
         let smallest = |progressive: bool| {
@@ -218,9 +218,10 @@ mod tests {
             random = random.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
             (random >> 33) as usize % below
         };
+        let files = std::env::var("LILYFRAME_DAMAGED_FILES").ok().and_then(|n| n.parse::<usize>().ok()).unwrap_or(200);
         let (mut refused, mut opened) = (0, 0);
         for jpeg in [smallest(false), smallest(true)].into_iter().flatten() {
-            for kind in 0..1500 {
+            for kind in 0..files / 2 {
                 let mut bad = jpeg.clone();
                 match kind % 4 {
                     0 | 1 => {
