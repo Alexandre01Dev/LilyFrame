@@ -361,6 +361,11 @@ fn open(path: &Path) -> Result<Api, String> {
         // SAFETY: the export's signature is the bridge's; the functions given are this program's, called from any thread.
         unsafe { std::mem::transmute::<*mut c_void, Rule>(keep_rule)(keeps_script, scripts_site) };
     }
+    // Whether this process is its page's, to be ended for a script that nothing stops. (An older bridge ends nothing.)
+    if let Some(set) = sym(b"lfjs_set_last_resort\0") {
+        // SAFETY: the export's signature is the bridge's.
+        crate::last_resort::tell(unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(unsafe extern "C" fn(*mut c_void, i32, u64), *mut c_void)>(set) });
+    }
     // One ANGLE for the pages in JavaScript and the pages in Froglet (std.webgl), which each have WebGL's code: the
     // host's. (An older bridge keeps one of its own.)
     #[cfg(feature = "webgl")]

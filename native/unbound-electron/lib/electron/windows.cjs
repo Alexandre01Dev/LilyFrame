@@ -1474,7 +1474,9 @@ class BrowserWindow extends EventEmitter {
       }
       // The window's process ended without being asked to: as Electron's renderer gone, and the window with it.
       if (code !== 0) {
-        this.webContents._tellRendererGone({ reason: signal ? 'killed' : 'crashed', exitCode: code == null ? -1 : code });
+        // (102, 103: ended for a script past its time, its memory, that nothing stopped, native/lilyframe-host/src/last_resort.rs.)
+        const reason = signal || code === 102 ? 'killed' : code === 103 ? 'oom' : 'crashed';
+        this.webContents._tellRendererGone({ reason, exitCode: code == null ? -1 : code });
       }
       if (this._navigating) {
         this._navigating.reject(Object.assign(new Error('ERR_FAILED (-2): the window closed before its page loaded'), { code: 'ERR_FAILED', errno: -2 }));

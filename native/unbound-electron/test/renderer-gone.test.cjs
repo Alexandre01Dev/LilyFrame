@@ -47,3 +47,17 @@ test('a page loaded after it is no longer crashed', () => {
     return wc.isCrashed();`);
   assert.equal(out, false);
 });
+
+test('a process ended for a script that nothing stopped says why: its time, its memory', () => {
+  const out = probe(`${SETUP}
+    const { EventEmitter } = require('node:events');
+    const said = [];
+    for (const [code, signal] of [[102, null], [103, null], [101, null], [null, 'SIGSEGV']]) {
+      const win = new BrowserWindow({ show: false }), child = new EventEmitter();
+      win.webContents.on('render-process-gone', (e, d) => said.push([d.reason, d.exitCode]));
+      win._watchRenderer(child);
+      child.emit('exit', code, signal);
+    }
+    return said;`);
+  assert.deepEqual(out, [['killed', 102], ['oom', 103], ['crashed', 101], ['killed', -1]]);
+});

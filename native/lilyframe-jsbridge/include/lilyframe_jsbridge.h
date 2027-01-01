@@ -84,7 +84,9 @@ const char *lfjs_engine_version(void);
  */
 const char *lfjs_source_stamp(void);
 
-/* A new world (memory_limit, stack_size in bytes, 0: QuickJS's defaults); NULL when it cannot start. */
+/* A new world (memory_limit, stack_size in bytes, 0: QuickJS's defaults); NULL when it cannot start. memory_limit is where its script is
+ * stopped, not the most it ever takes: V8's heap is looked at every 20 milliseconds, and a burst between two looks may reach three times
+ * the limit, one object that asks for much at once a gigabyte more, before the script ends and it is given back. */
 lfjs *lfjs_new(lfjs_host host, void *user, size_t memory_limit, size_t stack_size, uint32_t flags);
 void lfjs_free(lfjs *js);
 
@@ -166,6 +168,13 @@ void lfjs_free_page(lfjs *js, int page);
 /* How long an entry point's script may run, in milliseconds of a processor given to its thread (0: for ever). What it waits, for
  * the user, for the host or for a processor on a machine at work, is not counted. */
 void lfjs_set_budget(lfjs *js, uint32_t milliseconds);
+/* This process is its caller's to end, for a script that passed its time or its memory, that the engine was told to stop, and that
+ * runs still two seconds of a processor after (V8 leaves its check out of some loops that it unrolls). Said once, before the first
+ * world, by a host whose page has a process of its own; never by a library in somebody's program. Said also of a process that V8 is
+ * about to end, one object asking for more than is left. end is called from any thread, the script in the middle of what it does: it
+ * says what it has to and ends the process. why: 1 the time of a call (amount: its budget, in milliseconds), 2 the memory of a page's
+ * scripts (its limit, in bytes; 0 for none). */
+void lfjs_set_last_resort(void (*end)(void *user, int why, uint64_t amount), void *user);
 int lfjs_eval(lfjs *js, const char *code, size_t length, const char *filename, int module);
 int lfjs_call(lfjs *js, const char *name, const char *arg, size_t length);
 int lfjs_run_jobs(lfjs *js);

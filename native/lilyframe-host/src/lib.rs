@@ -63,6 +63,7 @@ pub mod jsbridge;
 pub mod keyboard;
 pub mod composing;
 pub mod language;
+pub mod last_resort;
 pub mod lead;
 pub mod live;
 mod mask;

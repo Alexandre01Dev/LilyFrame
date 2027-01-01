@@ -131,6 +131,12 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
 - **Scripts' memory**: a page's scripts, its workers included, have 64 MB together. The project's `froglet.fletproj`
   asks for more with `capability scripts memory=384M`, granted once approved: 512 MB at most (a larger value is
   brought down to it, and said); the page's iframes get the same, never more (`native/lilyframe-jsbridge/src/memory.rs`).
+  It is where a script is stopped, not the most it ever takes: a burst may pass it for a few milliseconds, three times over.
+- **A script that V8 does not stop**: one that passed its time or its memory, was told to stop, and runs still after two
+  seconds of a processor of its own (what the engine does for it not counted) ends its page's process, where the page has
+  one: a code of its own (102 for its time, 103 for its memory), what happened on the errors' output first. A window of
+  FrogLight's opens again on a page that says so, with a link for the application, which does not start by itself
+  (`native/lilyframe-host/src/last_resort.rs`). An Electron application hears `render-process-gone`, `killed` or `oom`.
 - **User agent**: `--user-agent <value>` is the user's own user agent for every page of the run, as Chromium's
   `--user-agent` switch (content_switches.cc, `kUserAgent`): `navigator.userAgent`, `navigator.appVersion` (past the
   first `/`, as Blink's) and the `user-agent` header of the page's requests (`fetch`, `XMLHttpRequest`), unless the

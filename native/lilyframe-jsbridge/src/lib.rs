@@ -851,6 +851,42 @@ pub unsafe extern "C" fn lfjs_set_budget(js: *mut Lfjs, milliseconds: u32) {
     unsafe { lilyjs_set_budget(js, milliseconds) }
 }
 
+/// Which of its limits a script passed: its time (ms), its memory (bytes).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Passed {
+    Time(u32),
+    Memory(usize),
+}
+
+/// Ends the process, as its host does it: `why` 1 the time of a call passed (`amount` in milliseconds), 2 the memory of a page's
+/// scripts (in bytes; 0 for one without a limit of its own). Called from any thread, a script's own or the bridge's, while the script is
+/// in the middle of what it does: it waits for nothing, and does not come back.
+pub type LfjsLastResort = unsafe extern "C" fn(user: *mut c_void, why: c_int, amount: u64);
+
+static LAST_RESORT: std::sync::OnceLock<(LfjsLastResort, usize)> = std::sync::OnceLock::new();
+
+/// This process is its host's to end, for a script that V8 was told to stop and that runs still, two seconds of a processor after
+/// (`TO_STOP`): said once, before the first world, by a host whose page has the process. Never by a library in somebody's program: such
+/// a script then goes on, as before.
+///
+/// # Safety
+/// `end` may be called from any thread, with `user`, as long as the process lives.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_set_last_resort(end: LfjsLastResort, user: *mut c_void) {
+    let _ = LAST_RESORT.set((end, user as usize));
+}
+
+#[cfg_attr(not(feature = "v8"), allow(dead_code))]
+pub(crate) fn end_process(why: Passed) {
+    let Some(&(end, user)) = LAST_RESORT.get() else { return };
+    let (why, amount) = match why {
+        Passed::Time(ms) => (1, u64::from(ms)),
+        Passed::Memory(bytes) => (2, bytes as u64),
+    };
+    // SAFETY: as its host said it (`lfjs_set_last_resort`).
+    unsafe { end(user as *mut c_void, why, amount) };
+}
+
 /// A developer's override of what the host asked for, read from the environment so both hosts have it:
 /// `LFJS_MEMORY_MB` (a world's memory limit, 0 for none) and `LFJS_BUDGET_MS` (an entry's time budget, 0 for none).
 /// A heavy site (VS Code's workbench: 160 MB and 5 s to start) runs with them until a site can say what it needs.
