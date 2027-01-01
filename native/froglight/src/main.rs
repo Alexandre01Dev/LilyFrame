@@ -4093,6 +4093,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         // cores, or as it was given of them.)
         lilyframe_host::images::decode_at_once(share.cores);
         lilyframe_host::decode::keep_buffers(share.cores);
+        sys::in_front();
     }
     let giving = args.give_frames.is_some();
     // An Electron window: its views' pages that run in page hosts shown over its page, from the surfaces they share with
