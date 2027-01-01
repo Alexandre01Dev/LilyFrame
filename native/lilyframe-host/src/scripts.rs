@@ -2318,7 +2318,13 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             }
             // (`raw`, a bridge that takes a body as bytes: its fetch and its XMLHttpRequest.)
             let raw = request.get("raw").and_then(Json::boolean) == Some(true);
-            let ask = if raw { crate::electron::protocol_fetch_raw_later } else { crate::electron::protocol_fetch_later };
+            // (`pieces`: one that takes it as it comes.)
+            let pieces = raw && request.get("pieces").and_then(Json::boolean) == Some(true);
+            let ask = match (raw, pieces) {
+                (_, true) => crate::electron::protocol_fetch_pieces_later,
+                (true, _) => crate::electron::protocol_fetch_raw_later,
+                _ => crate::electron::protocol_fetch_later,
+            };
             let mut later = lilyframe_compiler::site::saying(own_policy(&request), || ask(arg))?;
             if crate::images::trace_images() && request.get("destination").and_then(Json::str) == Some("image") {
                 crate::images::trace_image!("asked", url, "{url}: an image of another origin asked of the network");
@@ -2340,13 +2346,47 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // are not in it. One whose body came as bytes says its length after it, `[1,{answer},length]`, and
             // `fetch.body` gives them. An image kept here (`keep`) says its size instead, `[1,{answer},null,[w,h]]`, as
             // `image.size` says a file's.
+            // One that is taken as it comes (`pieces`) and is not over says so in a fifth place, 1: what came of its body is the
+            // third's; then `[1,null,length,null,1]` as more does, 0 in the fifth place at its end, -1 when it failed midway.
             let asked = json::parse(arg)?;
             data.bodies.clear();
             let mut answers = Vec::new();
             for ticket in asked.array().iter().filter_map(Json::num) {
                 let ticket = ticket as u64;
                 let Some(later) = data.later.get_mut(&ticket) else { continue };
-                let Some(answer) = later.take_raw() else { continue };
+                let answer = if later.in_pieces() {
+                    let Some(piece) = later.take_piece() else { continue };
+                    match piece {
+                        // (All of it at once: as any other answer.)
+                        crate::electron::Piece { head: Some(head), bytes, over: Some(true) } => head.map(|text| (text, Some(bytes))),
+                        crate::electron::Piece { head: Some(None), .. } => None,
+                        // (Nothing of an opaque one is its page's to read.)
+                        crate::electron::Piece { head: Some(Some(head)), .. } if is_opaque(&head) => {
+                            data.later.remove(&ticket);
+                            answers.push(format!("[{ticket},{}]", opaque_told(false)));
+                            continue;
+                        }
+                        crate::electron::Piece { head, bytes, over } => {
+                            let length = if bytes.is_empty() { "null".into() } else { bytes.len().to_string() };
+                            let state = match over {
+                                None => 1,
+                                Some(true) => 0,
+                                Some(false) => -1,
+                            };
+                            answers.push(format!("[{ticket},{},{length},null,{state}]", head.flatten().unwrap_or_else(|| "null".into())));
+                            if !bytes.is_empty() {
+                                data.bodies.insert(ticket, bytes);
+                            }
+                            if over.is_some() {
+                                data.later.remove(&ticket);
+                            }
+                            continue;
+                        }
+                    }
+                } else {
+                    let Some(answer) = later.take_raw() else { continue };
+                    answer
+                };
                 let (traced, keep, image) = (later.traced.take(), later.keep.take(), later.image.take());
                 data.later.remove(&ticket);
                 let (answer, body) = answer.unwrap_or_else(|| ("{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into(), None));

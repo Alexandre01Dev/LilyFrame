@@ -1097,8 +1097,8 @@ not sent again, and what a `javascript:` address writes, which is not shown).
 
 What is not done, and what differs from Chromium:
 - **Some requests of a page wait for their answer on its thread** (a synchronous `XMLHttpRequest`, a worker's: 30 s at most for a
-  request, 28 s for the network). Its `fetch` and `XMLHttpRequest` do not, but a body the main process answers
-  with comes whole.
+  request, 28 s for the network). Its `fetch` and `XMLHttpRequest` do not, and their bodies are read as they come
+  (`test/as-it-comes.test.cjs`).
 - **Not through the session, where nothing listens to it**: a page's own `fetch()` and `XMLHttpRequest` of another origin without cookies, and
   WebSocket. They go over the bridge's own network (every Electron window is granted `net`, froglight's `ELECTRON_NET`), which sends none
   of the session's cookies. ("Where a session listens", above, for the others.) There is no `EventSource`. What an application's own page names
