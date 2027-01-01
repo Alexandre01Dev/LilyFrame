@@ -1,0 +1,1 @@
+# What native/check-speed.sh allows, in millions of instructions: 30 % above the build that was chosen (to be measured on it).

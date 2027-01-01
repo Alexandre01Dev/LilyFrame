@@ -2061,6 +2061,23 @@ fn hot_dll() -> Option<String> {
     named.or_else(|| std::env::var("FROGLIGHT_HOT").ok()).filter(|p| !p.trim().is_empty())
 }
 
+/// Each of these photographs opened until it has made 50 million pixels, one after the other, by the reader the pages have. 0, or
+/// 1 when one is not opened.
+fn open_photographs(files: &[String]) -> i32 {
+    for file in files {
+        let mut made = 0u64;
+        let bytes = std::fs::read(file).unwrap_or_default();
+        while made < 50_000_000 {
+            let Some(opened) = lilyframe_host::decode::decode_frames_here(&bytes) else {
+                eprintln!("froglight: {file}: not opened");
+                return 1;
+            };
+            made += u64::from(opened.width) * u64::from(opened.height);
+        }
+    }
+    0
+}
+
 fn froglight_main() {
     #[cfg(target_os = "macos")]
     space_efficient_malloc();
@@ -2080,6 +2097,11 @@ fn froglight_main() {
     if raw.len() == 2 && raw[1] == "--parts" {
         println!("{}", parts::COMPILED.iter().filter(|(_, has)| *has).map(|(name, _)| *name).collect::<Vec<_>>().join(" "));
         return;
+    }
+    // What a release is judged by (native/check-speed.sh): photographs opened over and over by the code as it was linked, with no
+    // window nor engine.
+    if raw.get(1).map(String::as_str) == Some("--open-photographs") {
+        std::process::exit(open_photographs(&raw[2..]));
     }
     if let Some(result) = package::open_lite(&raw[1..]) {
         match result {

@@ -13,7 +13,8 @@
 set -eu
 [ "$(uname -s)-$(uname -m)" = Darwin-arm64 ] || { echo "release.sh: for a Mac with Apple silicon" >&2; exit 1; }
 crate=${1:?froglight, froglight-lite or lilyframe-jsbridge}; shift
-cd "$(dirname "$0")/$crate"
+here=$(cd "$(dirname "$0")" && pwd)
+cd "$here/$crate"
 # (Given to the crate's own compilation alone: with lto = "fat" its code and its libraries' are generated there.)
 flags="-Cllvm-args=-emit-compact-unwind-non-canonical -Clink-arg=-Wl,-no_function_starts -Clink-arg=-Wl,-no_data_in_code_info"
 case $crate in
@@ -30,3 +31,5 @@ cargo rustc --release --locked $what "$@" -- $flags ${LILYFRAME_RUSTC_FLAGS:-}
 out=${CARGO_TARGET_DIR:-target}/release/$file
 codesign --force --sign - --pagesize 16384 "$out" 2>/dev/null
 echo "$out: $(stat -f %z "$out") bytes"
+# (A build that lost its loops passes every test: its work is counted. CHECK_SPEED=no for one that is not to be given to anyone.)
+if [ "$crate" = froglight ] && [ "${CHECK_SPEED:-}" != no ]; then sh "$here/check-speed.sh" "$(cd "$(dirname "$out")" && pwd)/$file"; fi
