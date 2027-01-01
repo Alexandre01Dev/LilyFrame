@@ -6743,7 +6743,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 if !std::mem::replace(&mut asks_page, true) {
                     let _ = lilyframe_host::scripts::JsWorld::eval(w, give_frames::ASKS, "froglight:give-frames");
                 }
-                s.call_function(w, &mut view, "__froglight_frame", &format!("{{\"n\":{},\"num\":{},\"den\":{}}}", asked.n, asked.num, asked.den));
+                s.call_function(w, &mut view, "__froglight_frame", &g.told(&asked));
                 film[0] += ms_since(since, Instant::now());
             }
         }
