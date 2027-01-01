@@ -123,7 +123,7 @@ unbound_electron/
 1. `UNBOUND_ELECTRON_FROGLIGHT`, `FROG_ENGINE` and `FROG_JSBRIDGE`;
 2. the package's own: the folder that the manifest's `native` lines name for this platform. A line whose path leaves
    the package is skipped;
-3. in a LilyFrame checkout, the development builds (as before).
+3. in a LilyFrame checkout, its own builds; with `LILYFRAME_DEVELOPER=1`, those in a LilyFrame developer's home folder too.
 
 FrogLight finds its engine and bridge through the environment its main process gives it, so a window never reads a
 manifest. FrogLight no longer prints its "manifest beside the content is not read" notice for an Electron window,
@@ -1631,9 +1631,9 @@ Run `node --test test/file-drag.test.cjs` from `native/unbound-electron` and `ca
 | `UNBOUND_ELECTRON_TEST_WEB_AUTH=1` | Tests: runs the `cocoa` test's sign-in on a page of its own, which opens the default browser's sign-in window for a few seconds |
 | `UNBOUND_ELECTRON_BUNDLE_ID` | macOS: that bundle's identifier. Default: `unbound-electron.<the app's name>`, so the real app's preferences, notification settings and keychain items are not shared |
 | `UNBOUND_ELECTRON_CLIPBOARD=process` | The clipboard's text kept in the process, the system's clipboard left alone (tests) |
-| `UNBOUND_ELECTRON_FROGLIGHT` | The FrogLight executable. Default: the package's own once installed, else this repository's release build, then the main LilyFrame checkout's |
-| `FROG_ENGINE` | The engine library. Default: the package's own once installed, else FrogEngine-CPP's `cmake-build-release` on macOS |
-| `FROG_JSBRIDGE` | The JS bridge. Default: the package's own once installed, else this repository's V8 build (`lilyframe-jsbridge` built with `--features v8 --target-dir target/v8`), then the main checkout's V8 build, then QuickJS's. VS Code needs V8's (WebAssembly) and a bridge with the fixes listed under M2 |
+| `UNBOUND_ELECTRON_FROGLIGHT` | The FrogLight executable. Default: the package's own once installed, else this repository's release build |
+| `FROG_ENGINE` | The engine library. Default: the package's own once installed, else none: FrogLight's own search (beside it) |
+| `FROG_JSBRIDGE` | The JS bridge. Default: the package's own once installed, else this repository's V8 build (`lilyframe-jsbridge` built with `--features v8 --target-dir target/v8`), then QuickJS's. VS Code needs V8's (WebAssembly) and a bridge with the fixes listed under M2 |
 | `UNBOUND_ELECTRON_FROGLIGHT_ARGS` | More FrogLight arguments for every window: `--wait 20000 --capture shot.bmp`, `--stats`… |
 | `UNBOUND_ELECTRON_QUIET=1` | Only the windows' errors in the output, and no note on the JS bridge's age (its warnings stay) |
 | `UNBOUND_ELECTRON_BRIDGE_CHECK=0` | The JS bridge is not checked before the app starts: neither its features (a bridge without one is refused) nor its build stamp (a bridge that lacks commits of this checkout is a warning) ([The bridge's age](#the-bridges-age)) |

@@ -48,8 +48,8 @@ bootstrap-cheatsheet's 2,328 nodes, 40 MB on big-wikipedia-earth's 26,913: the c
 for the elements with children, the DOM, the cascade). A page without scripts keeps nothing else of its site: when a
 resize adds or removes boxes it is read again from its file and compiled for the window's size.
 
-FrogLight looks for `Engine.dll` in this order: `FROG_ENGINE`, beside the executable,
-`CLionProjects\FrogEngine-CPP-lf-d3d\cmake-build-release`, then the C# host's `Core\runtimes`. If the engine has
+FrogLight looks for its engine (`Engine.dll`, `Engine.dylib`, `libEngine.so`) where `FROG_ENGINE` says, then beside the
+executable. A debug build, or any with `LILYFRAME_DEVELOPER=1`, also looks where LilyFrame's developers build theirs. If the engine has
 Direct3D 11 and the interface memory profile (FrogEngine-CPP `lf-ui-d3d`), FrogLight asks for both:
 
 - `engine_request_backend(4)`: Direct3D 11, no OpenGL context at all;
