@@ -10,6 +10,9 @@
 #   BRIDGE=<file>   the JavaScript engine's library with V8 (lilyframe_jsbridge.dll): the application then has the live sites and the browser, as show.sh app shows them: window/, on
 #                   unbound-electron and this machine's Node, which come along (190 MB, 70 zipped): welcome-to-lilyframe-windows-x64-sites.zip.
 #                   None: neither (--grant web-views is of FrogLight on a Mac for now, docs/froglight.md), and the visit ends by its last page
+#   ENGINE_COMMIT=, FROGLET_COMMIT=   the commits Engine.dll and the page's frog were made from: Licences/VERSION.txt says them, or that they were not said   (not said)
+#   QUICKJS=<file>  QuickJS's library (lilyframe_jsbridge.dll, 5.6 MB): the inspector is a page with scripts, and F12, which the visit offers, opens a white panel without it.
+#                   To be given without BRIDGE, whose V8 does it
 #   MAX=<MB>        the most the folder may weigh, a MB being 1 000 000 bytes                                 (60; 220 with BRIDGE)
 # It is signed by no one.
 # Nothing is downloaded; what is compiled is the small program that starts FrogLight. It replaces only a folder it made itself.
@@ -21,6 +24,7 @@ w() { cygpath -w "$1"; }
 says() { python3 -I "$(w "$win/version.py")" "$(w "$1")" "$version" "$2" "$name"; }
 for f in "$kit/froglight.exe" "$kit/Engine.dll" "$kit/libEGL.dll" "$kit/libGLESv2.dll" "$crt/msvcp140.dll" "$crt/vcruntime140.dll" "$crt/vcruntime140_1.dll" "$site/app.html" "$site/.lily/froglet/app.dll" "$site/sounds/music.m4a"; do [ -f "$f" ] || die "missing $f"; done
 if [ -n "$bridge" ] && [ ! -f "$bridge" ]; then die "missing $bridge"; fi
+quickjs=${QUICKJS:-}; if [ -z "$bridge" ] && [ ! -f "$quickjs" ]; then die "missing QUICKJS=<file>${quickjs:+: $quickjs}: F12 would open a white panel"; fi
 if [ -n "$shaders" ]; then ls "$shaders"/*.dxbc >/dev/null 2>&1 && ls "$shaders"/*.dxbc.refl >/dev/null 2>&1 || die "no compiled shaders in $shaders"; fi
 mkdir -p "$out"; out=$(cd "$out" && pwd); d="$out/$name"; c="$d/app"
 if [ -e "$d" ]; then [ -f "$c/app.lfb" ] || [ -f "$c/window/main.js" ] || die "$d is not a folder of this script: not replaced"; rm -rf "$d"; fi
@@ -46,8 +50,8 @@ if [ -n "$bridge" ]; then
 else
 FROG_ENGINE=$(w "$kit/Engine.dll") "$kit/froglight.exe" --site "$(w "$page")" --page app.html --app --grant froglet-native --size 1280x800 --build "$(w "$c/app.lfb")"
 [ -s "$c/app.lfb" ] || die "no app.lfb"
-cp "$kit/froglight.exe" "$c/FrogLightApp.exe"; cp "$kit/Engine.dll" "$c"/; libraries "$c"
-says "$c/FrogLightApp.exe" "FrogLight, LilyFrame's page engine"; says "$c/Engine.dll" "FrogEngine, the graphics engine"
+cp "$kit/froglight.exe" "$c/FrogLightApp.exe"; cp "$kit/Engine.dll" "$c"/; cp "$quickjs" "$c/lilyframe_jsbridge.dll"; libraries "$c"
+says "$c/FrogLightApp.exe" "FrogLight, LilyFrame's page engine"; says "$c/Engine.dll" "FrogEngine, the graphics engine"; says "$c/lilyframe_jsbridge.dll" "LilyFrame, the inspector's JavaScript (QuickJS)"
 fi
 cp -R "$win/launcher" "$stage/launcher"; (cd "$stage/launcher" && "${FROG:-frog}" build launcher.flet -o launcher.exe); mv "$stage/launcher/launcher.exe" "$d/$name.exe"
 python3 -I "$(w "$win/window.py")" "$(w "$d/$name.exe")" "$(w "$here/../../examples/AppIdentity/icons")" "$(w "$win/app.manifest")"; says "$d/$name.exe" "$name"
@@ -58,7 +62,7 @@ if [ -n "$shaders" ]; then own=${own:-$c}; mkdir "$own/ShaderCache"; cp "$shader
 # 3. The licences.
 cp "$here/../../LICENSE" "$d/Licences"/; for f in AGPL-3.0-only.txt Community.md Enterprise.md EXCLUSIONS.md; do cp "$here/../../LICENSES/$f" "$d/Licences/LICENSES"/; done
 cp "$here/licences/THIRD-PARTY-NOTICES.txt" "$site/fonts/FiraSans-LICENSE.txt" "$d/Licences"/; cp "$win/THIRD-PARTY.txt" "$d/Licences/THIRD-PARTY-WINDOWS.txt"; if [ -n "$bridge" ]; then cp "$here/package/V8.txt" "$d/Licences"/; fi
-echo "LilyFrame $(git -C "$here" rev-parse --short HEAD 2>/dev/null || echo '(commit not known)')" > "$d/Licences/VERSION.txt"
+{ echo "LilyFrame $(git -C "$here" rev-parse --short HEAD 2>/dev/null || echo '(commit not known)')"; echo "FrogEngine-CPP ${ENGINE_COMMIT:-(commit not said)}"; echo "Froglet ${FROGLET_COMMIT:-(commit not said)}"; } > "$d/Licences/VERSION.txt"
 
 # 4. What would stop it elsewhere, or show where it was made, stops the script; then the .zip, the same bytes for the same files.
 python3 -I "$(w "$win/zip.py")" "$(w "$d")" "$(w "$page")" "$(w "$out/$zip")" "$max"
