@@ -13,7 +13,7 @@ use std::fmt::Write;
 use lilyframe_compiler::compiler::view_transition::{Named, CHILDREN, CHILDREN_ANIMATION, FRAME, FROM, GIVEN, GROUP, GROUP_ANIMATION, PAIR, PICTURE};
 use lilyframe_compiler::html::ElementId;
 
-use crate::draw::{Corners, DrawList, Rect};
+use crate::draw::{Corners, DrawList, ItemKind, Rect};
 use super::{Aside, Host, View};
 
 /// An element of the page a transition shows apart, and by what.
@@ -423,12 +423,21 @@ impl View {
         if t.phase != Phase::Asked && t.size != size {
             t.refused = Some("resized");
         }
+        // (Before anything is drawn: what takes the place of one of them in this frame must find it still shown.)
+        for &(texture, stays) in &t.textures {
+            host.image_again(texture, stays);
+        }
         match t.phase {
             Phase::Asked => {
                 let mut page = list.beside();
                 self.paint_page(host, &mut page, bounds, pixel_scale);
                 list.append_zoomed(page.clone(), 1.0, (0.0, 0.0));
                 t.textures = self.painted.textures().collect();
+                // (Nor the page's own alone: a large svg in parts, or one drawn late, is asked for anew at each frame.)
+                let drawn = page.items.iter().filter(|i| i.kind == ItemKind::Image).filter_map(|i| Some((i.texture, host.image_made(i.texture)?)));
+                t.textures.extend(drawn);
+                t.textures.sort_unstable();
+                t.textures.dedup();
                 let mut apart = list.beside();
                 match self.draw_apart(host, &mut apart, bounds, pixel_scale) {
                     Ok(shown) => (t.old, t.frame) = (shown, Some(page)),
@@ -445,9 +454,6 @@ impl View {
                 t.phase = Phase::Seen;
             }
             _ => {}
-        }
-        for &(texture, stays) in &t.textures {
-            host.image_again(texture, stays);
         }
         if t.phase == Phase::Shown {
             // (What the boxes draw reads the pictures: `paint_transition_picture`.)

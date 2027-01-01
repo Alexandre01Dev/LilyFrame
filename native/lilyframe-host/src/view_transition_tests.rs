@@ -3,7 +3,9 @@
 use crate::draw::{DrawList, ItemKind, Rect};
 use crate::record::Record;
 use crate::test_host::FakeHost;
-use crate::view::{View, ViewOptions};
+use crate::images::{ImageStore, SvgParts};
+use crate::scrollbar::Textures;
+use crate::view::{Glyph, Host, ImageTexture, View, ViewOptions};
 
 struct Shown {
     opened: crate::Opened,
@@ -354,4 +356,101 @@ fn the_rules_of_a_flex_box_from_right_to_left_are_in_its_gaps() {
     assert_eq!(s.drawn(0x0a0b0c), [([104, 226, 36, 4], 1.0), ([104, 260, 36, 4], 1.0)]);
     assert_eq!(s.drawn(0x0d0e0f), [([224, 0, 2, 22], 1.0)]);
     assert_eq!(s.drawn(0x101112), [([254, 0, 2, 22], 1.0)]);
+}
+
+/// A host with a store of its own, which says what it made and what it let go of.
+struct Stored {
+    images: ImageStore,
+    made: u32,
+    gone: Vec<u32>,
+}
+
+impl Textures for Stored {
+    fn texture(&mut self, _: &str, _: u32, _: u32, _: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+        0
+    }
+}
+
+impl Host for Stored {
+    fn glyph(&mut self, _: &str, _: f32, _: u32) -> Option<Glyph> {
+        None
+    }
+    fn image(&mut self, _: &str, _: Option<(f32, f32, f32)>, _: (f32, f32)) -> Option<ImageTexture> {
+        None
+    }
+    fn svg_parts(&mut self, node: usize, key: &str) -> Option<std::rc::Rc<SvgParts>> {
+        let made = &mut self.made;
+        let parts = self.images.svg_parts(node, key, &mut |_, _, _| {
+            *made += 1;
+            *made
+        });
+        self.gone.extend(self.images.take_dropped());
+        parts
+    }
+    fn image_made(&self, texture: u32) -> Option<u64> {
+        self.images.made_at(texture)
+    }
+    fn image_again(&mut self, texture: u32, stays: u64) -> bool {
+        self.images.again(texture, stays)
+    }
+    fn image_size(&self, key: &str) -> Option<(u32, u32)> {
+        self.images.size(key)
+    }
+    fn has_image(&self, key: &str) -> bool {
+        self.images.has(key)
+    }
+    fn is_svg(&self, address: &str) -> bool {
+        self.images.is_svg(address)
+    }
+    fn clipboard_set(&mut self, _: &str) {}
+    fn clipboard_get(&mut self) -> Option<String> {
+        None
+    }
+}
+
+/// A large drawing in parts is asked for anew at each frame, and the texture it had is let go of: not while a transition shows the page as it
+/// was, and then it is.
+#[test]
+fn a_transition_keeps_the_large_drawing_it_shows_as_it_was() {
+    let page = "<!doctype html><style>body{margin:0} svg{display:block;width:640px;height:512px}</style>\
+        <body><svg viewBox='0 0 640 512'><path id=p fill='teal' d='M0 0H640V100L0 140Z'/></svg></body>";
+    let mut shown = Shown::new("parts", page);
+    let mut host = Stored { images: ImageStore::new(Default::default()), made: 0, gone: Vec::new() };
+    let frame = |shown: &mut Shown, host: &mut Stored| {
+        host.images.begin_frame();
+        host.gone.extend(host.images.take_dropped());
+        shown.now += 16.0;
+        shown.list = DrawList::new();
+        shown.opened.view.motion_clock = Some(shown.now);
+        shown.opened.view.frame(host, &mut shown.list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).expect("a frame");
+        let drawn: Vec<u32> = shown.list.items.iter().filter(|i| i.kind == ItemKind::Image).map(|i| i.texture).collect();
+        assert!(!drawn.is_empty() && drawn.iter().all(|t| !host.gone.contains(t)), "drawn: {drawn:?}, gone: {:?}", host.gone);
+        drawn
+    };
+    let change = |shown: &mut Shown, y: u32| {
+        let live = shown.opened.live.as_mut().unwrap();
+        let id = live.js_id(live.dom().find_by_id(lilyframe_compiler::html::DOCUMENT, "p").unwrap()).unwrap();
+        live.apply(&Record::Attr { i: id, n: "d".into(), v: Some(format!("M0 0H640V{y}L0 {}Z", y + 40)) });
+        shown.restructure();
+    };
+    let old = frame(&mut shown, &mut host)[0];
+    shown.view().ask_view_transition();
+    assert!(frame(&mut shown, &mut host).contains(&old));
+    change(&mut shown, 200);
+    shown.view().view_transition_changed();
+    frame(&mut shown, &mut host);
+    let boxes = shown.view().show_view_transition().expect("its boxes");
+    shown.opened.live.as_mut().unwrap().show_view_transition(Some(&boxes));
+    shown.restructure();
+    for y in 0..10 {
+        // (The page goes on drawing under it.)
+        change(&mut shown, 210 + y);
+        assert!(frame(&mut shown, &mut host).contains(&old), "the page as it was, in the boxes");
+    }
+    shown.view().end_view_transition();
+    shown.opened.live.as_mut().unwrap().show_view_transition(None);
+    shown.restructure();
+    (0..5).for_each(|_| drop(frame(&mut shown, &mut host)));
+    assert!(host.gone.contains(&old), "nothing shows it any more");
+    assert!(host.made as usize <= host.gone.len() + 2, "{} made, {} gone", host.made, host.gone.len());
 }

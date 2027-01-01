@@ -252,6 +252,11 @@ pub trait Host: Textures {
     fn image_stays(&self) -> Option<u64> {
         None
     }
+    /// When a texture of this host's images was made, whatever it is of: what `image_again` wants for a kept picture that names it. None:
+    /// it is none of theirs.
+    fn image_made(&self, _texture: u32) -> Option<u64> {
+        None
+    }
     /// The texture of a picture that stays, drawn again as it is: false when it was let go since.
     fn image_again(&mut self, _texture: u32, _stays: u64) -> bool {
         false

@@ -471,6 +471,7 @@ impl<'a> EngineHost<'a> {
         self.images.begin_frame();
         self.color_textures.clear();
         self.frame += 1;
+        self.take_dropped();
         if !self.spares.is_empty() {
             self.drop_spares(Some(SPARE_FOR));
         }
@@ -482,6 +483,7 @@ impl<'a> EngineHost<'a> {
     /// The page at rest: no picture comes to take the spare textures, nor to be drawn from the one before.
     pub fn trim_spares(&mut self) {
         self.images.forget_redrawn();
+        self.take_dropped();
         self.drop_spares(None);
     }
 
@@ -515,6 +517,15 @@ impl<'a> EngineHost<'a> {
             }
             keep
         });
+    }
+
+    /// The textures the page's store let go of, which no frame draws from now on. Asked for after each way a picture is made, each of which
+    /// lets some go, and as a frame begins, which does too. (It was after an ordinary image alone: a page whose large svg changes at each
+    /// frame, drawn in parts, kept the texture of each of its frames until the page went: 260 MB a second.)
+    fn take_dropped(&mut self) {
+        for texture in self.images.take_dropped() {
+            self.let_go(texture);
+        }
     }
 
     /// An image's texture drawn from no more: kept a moment for the next picture of its size, or deleted.
@@ -1400,17 +1411,15 @@ impl Host for EngineHost<'_> {
             }
             uploads.put(w, h, rgba, Vec::new())
         });
-        // The textures of raster images no longer drawn (another size of the image took their place), last drawn at an
-        // earlier frame.
-        for texture in self.images.take_dropped() {
-            self.let_go(texture);
-        }
+        self.take_dropped();
         result
     }
 
     /// A WebContentsView's page drawn in this window (lilyframe-host's view_pages.rs) brings its own images (its own
     /// site's): they are the host's while it is drawn, the window's page's put back after.
     fn swap_images(&mut self, images: &mut ImageStore) -> bool {
+        // (Of the store that leaves: no other asks for what it let go of.)
+        self.take_dropped();
         std::mem::swap(&mut self.images, images);
         true
     }
@@ -1474,7 +1483,9 @@ impl Host for EngineHost<'_> {
             frame: self.frame,
             reuses: self.reuses_textures,
         };
-        self.images.svg_parts(node, key, &mut |w, h, rgba| uploads.put(w, h, rgba, Vec::new()))
+        let parts = self.images.svg_parts(node, key, &mut |w, h, rgba| uploads.put(w, h, rgba, Vec::new()));
+        self.take_dropped();
+        parts
     }
 
     fn svg_late(&mut self, want: &str, flying: Option<&str>, before: &str) -> Option<LateSvg> {
@@ -1492,12 +1503,14 @@ impl Host for EngineHost<'_> {
             frame: self.frame,
             reuses: true,
         };
-        self.images.svg_late(want, flying, before, &mut |w, h, rgba, tiles| {
+        let late = self.images.svg_late(want, flying, before, &mut |w, h, rgba, tiles| {
             if trace_uploads() {
                 eprintln!("upload: image {w}x{h} drawn late");
             }
             uploads.put(w, h, rgba, tiles)
-        })
+        });
+        self.take_dropped();
+        late
     }
 
     fn forget_image(&mut self, key: &str) {
@@ -1525,6 +1538,10 @@ impl Host for EngineHost<'_> {
 
     fn image_stays(&self) -> Option<u64> {
         self.images.stays()
+    }
+
+    fn image_made(&self, texture: u32) -> Option<u64> {
+        self.images.made_at(texture)
     }
 
     fn image_again(&mut self, texture: u32, stays: u64) -> bool {
@@ -1867,6 +1884,111 @@ mod collection_face_tests {
         }
         lines.sort();
         assert_eq!(lines.iter().map(|l| l.1).collect::<Vec<_>>(), [12, 7, 11], "Plain Cambria, Georgia, Bold Cambria: {lines:?}");
+    }
+}
+
+/// A page's textures are let go of by every way a picture is made, on an engine without a graphics card: what it makes and deletes is counted.
+#[cfg(test)]
+mod dropped_tests {
+    use std::cell::{Cell, RefCell};
+    use std::collections::BTreeSet;
+
+    use lilyframe_host::images::ImageStore;
+    use lilyframe_host::view::Host;
+
+    use super::{EngineHost, SPARES};
+    use crate::engine::Engine;
+
+    thread_local! {
+        static MADE: Cell<u32> = const { Cell::new(0) };
+        static ALIVE: RefCell<BTreeSet<u32>> = const { RefCell::new(BTreeSet::new()) };
+        static WRONG: Cell<u32> = const { Cell::new(0) };
+    }
+
+    unsafe extern "C" fn make(_: *const u8, _: i32, _: i32, _: i32, _: i32, _: i32, _: i32) -> u32 {
+        MADE.set(MADE.get() + 1);
+        ALIVE.with_borrow_mut(|alive| alive.insert(MADE.get()));
+        MADE.get()
+    }
+
+    unsafe extern "C" fn delete(texture: u32, _: i32) {
+        if !ALIVE.with_borrow_mut(|alive| alive.remove(&texture)) {
+            WRONG.set(WRONG.get() + 1);
+        }
+    }
+
+    fn engine() -> Engine {
+        Engine { texture_create_from_pixels: make, texture_delete: delete, ..Engine::without_a_card() }
+    }
+
+    fn alive() -> usize {
+        ALIVE.with_borrow(BTreeSet::len)
+    }
+
+    /// A drawing large enough to be drawn in parts, its edge at `y`.
+    fn curtain(y: usize) -> String {
+        format!("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='640' height='512'><path fill='teal' d='M0 0H640V{y}L0 {}Z'/></svg>|640x512|640x512", y + 40)
+    }
+
+    #[test]
+    fn a_large_drawing_that_changes_at_each_frame_keeps_a_bounded_number_of_textures() {
+        let engine = engine();
+        for reuses in [false, true] {
+            let mut host = EngineHost::new(&engine, 0, 1.0, ImageStore::new(Default::default()));
+            host.reuses_textures = reuses;
+            let (from, mut most) = (MADE.get(), 0);
+            for frame in 0..200 {
+                host.begin_frame();
+                let parts = host.svg_parts(7, &curtain(20 + frame * 2)).expect("a plain drawing is drawn in parts");
+                assert!(ALIVE.with_borrow(|alive| alive.contains(&parts.texture)), "the one drawn now is there");
+                most = most.max(alive());
+            }
+            assert_eq!(MADE.get() - from, 200, "no ordinary image was asked for, and each frame made its own");
+            assert!(most <= 2 + if reuses { SPARES } else { 0 }, "{most} textures alive at once, of 200 (reuses: {reuses})");
+            // Nothing draws it any more: it goes with the frames that follow, whatever else they draw.
+            (0..4).for_each(|_| host.begin_frame());
+            host.trim_spares();
+            assert_eq!((alive(), WRONG.get()), (0, 0), "none left, none deleted twice");
+        }
+    }
+
+    /// A page transition shows the page as it was: the texture of its drawing stays as long as it is said again, though the drawing changed.
+    #[test]
+    fn a_drawing_that_a_kept_picture_still_shows_stays_until_it_does_not() {
+        let engine = engine();
+        let mut host = EngineHost::new(&engine, 0, 1.0, ImageStore::new(Default::default()));
+        host.begin_frame();
+        let old = host.svg_parts(7, &curtain(100)).expect("in parts").texture;
+        let stays = host.image_made(old).expect("just made");
+        for frame in 0..20 {
+            host.begin_frame();
+            assert!(host.image_again(old, stays), "frame {frame}");
+            // (The node shows another for a while, then nothing.)
+            if frame < 10 {
+                host.svg_parts(7, &curtain(110 + frame));
+            }
+            assert!(ALIVE.with_borrow(|alive| alive.contains(&old)), "frame {frame}: still shown");
+        }
+        (0..4).for_each(|_| host.begin_frame());
+        assert_eq!((alive(), WRONG.get()), (0, 0));
+    }
+
+    /// The store of a view's page is the host's only while it is drawn: what it lets go of goes then.
+    #[test]
+    fn a_view_of_its_own_store_lets_go_too() {
+        let engine = engine();
+        let mut host = EngineHost::new(&engine, 0, 1.0, ImageStore::new(Default::default()));
+        let mut view = ImageStore::new(Default::default());
+        for frame in 0..50 {
+            host.begin_frame();
+            view.begin_frame();
+            host.swap_images(&mut view);
+            host.svg_parts(3, &curtain(20 + frame));
+            host.swap_images(&mut view);
+            assert!(alive() <= 2, "frame {frame}: {} textures", alive());
+        }
+        host.drop_images(view);
+        assert_eq!((alive(), WRONG.get()), (0, 0));
     }
 }
 
