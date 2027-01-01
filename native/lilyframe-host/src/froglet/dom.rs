@@ -575,8 +575,49 @@ pub fn check_attribute(name: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `style` with `value` for what it says of `name`, when it is written as `write_style` writes one, with nothing said twice in
+/// it; None otherwise, and when it says nothing of `name`.
+fn with_value(style: &str, name: &str, value: &str) -> Option<String> {
+    let (mut keys, mut count) = ([""; 12], 0);
+    let (mut at, mut place) = (0, None);
+    while at < style.len() {
+        let rest = &style[at..];
+        let (colon, end) = (rest.find(':')?, rest.find(';')?);
+        let (key, said) = (&rest[..colon], rest.get(colon + 1..end)?.strip_prefix(' ')?);
+        if key.is_empty() || key.trim() != key || said.trim() != said || count == keys.len() || keys[..count].contains(&key) {
+            return None;
+        }
+        (keys[count], count) = (key, count + 1);
+        if key == name {
+            place = Some((at + colon + 2, at + end));
+        }
+        at += end + 1;
+        if at < style.len() {
+            // (A space before another, and only then.)
+            at += style[at..].strip_prefix(' ').filter(|rest| !rest.is_empty()).map(|_| 1)?;
+        }
+    }
+    let (from, to) = place?;
+    let mut text = String::with_capacity(style.len() + value.len());
+    text.push_str(&style[..from]);
+    text.push_str(value);
+    text.push_str(&style[to..]);
+    Some(text)
+}
+
 /// A style's text a page script may give (the web build's `css`): no script URL, no CSS expression or binding.
 pub fn check_css(value: &str) -> Result<(), String> {
+    // (Each of the words refused has a j, a v, a z or an x before a p in it: most styles have none.)
+    let mut before = 0;
+    let none = value.bytes().all(|b| {
+        let b = b.to_ascii_lowercase();
+        let fine = !(matches!(b, b'j' | b'v' | b'z') || before == b'x' && b == b'p');
+        before = b;
+        fine
+    });
+    if none {
+        return Ok(());
+    }
     let lower = lower(value);
     let followed = |word: &str, by: char| {
         lower.match_indices(word).any(|(at, _)| lower[at + word.len()..].trim_start().starts_with(by))
@@ -785,25 +826,6 @@ impl FrogletWorld {
         while let Some(n) = stack.pop() {
             out.push(n);
             if let Some(node) = self.nodes.get(&n) {
-                stack.extend(node.children.iter().rev().copied());
-            }
-        }
-        self.spend(out.len() as u64)?;
-        Ok(out)
-    }
-
-    /// The nodes under `e` a selector query sees, in the tree's order: not the content of a `<template>` below `e` (a
-    /// browser keeps it in a fragment of its own, out of the tree; `e` itself may be one, its `content` queried). Tadpole's
-    /// `querySelector("[data-code-scroll]")` found the template's copy before the shown one, and its scroll listener went
-    /// there.
-    fn under_queried(&self, e: i32) -> Result<Vec<i32>, Fail> {
-        let mut out = Vec::new();
-        let mut stack: Vec<i32> = self.nodes.get(&e).map(|n| n.children.iter().rev().copied().collect()).unwrap_or_default();
-        while let Some(n) = stack.pop() {
-            out.push(n);
-            if self.tag_of(n) != Some("template")
-                && let Some(node) = self.nodes.get(&n)
-            {
                 stack.extend(node.children.iter().rev().copied());
             }
         }
@@ -1386,14 +1408,32 @@ impl FrogletWorld {
     fn query(&self, scope: i32, selector: &str, all: bool) -> Result<Vec<i32>, Fail> {
         let selector = selectors::parse(selector).map_err(|m| (1, m))?;
         let mut out = Vec::new();
-        for n in self.under_queried(scope)? {
-            if self.is_element(n) && self.matches(&selector, n)? {
+        // (Looked at as the tree is walked, and no further than the first where one is asked for: listing all the page's nodes
+        // before was most of what a page's logic that looks for its elements at each frame took.)
+        let document = self.doc_node();
+        let steps = Cell::new(0u64);
+        let mut stack: Vec<i32> = self.nodes.get(&scope).map(|n| n.children.iter().rev().copied().collect()).unwrap_or_default();
+        while let Some(n) = stack.pop() {
+            steps.set(steps.get() + 1);
+            if steps.get() > 4096 {
+                self.spend(steps.replace(0))?;
+            }
+            let Some(node) = self.nodes.get(&n) else { continue };
+            let tag = node.tag.as_deref();
+            if tag.is_some_and(|t| !t.starts_with('#')) && Some(n) != document && selectors::matches(self, &selector, n, &steps) {
                 out.push(n);
                 if !all {
                     break;
                 }
             }
+            // (Not what a template holds: a browser keeps it in a fragment of its own, out of the tree; the scope itself may be
+            // one, its `content` queried. Tadpole's `querySelector("[data-code-scroll]")` found the template's copy before the
+            // shown one, and its scroll listener went there.)
+            if tag != Some("template") {
+                stack.extend(node.children.iter().rev().copied());
+            }
         }
+        self.spend(steps.get())?;
         Ok(out)
     }
 
@@ -1883,13 +1923,25 @@ impl FrogletWorld {
             }
             110..=112 => {
                 let e = self.element_handle(c.node)?;
+                if c.op == 110 {
+                    if !css_property(&t1) {
+                        return refuse(format!("'{}' is not a CSS property.", short(&t1)));
+                    }
+                    check_css(&t2).map_err(|m| (1, m))?;
+                    // (What an animation writes at each frame: another value of what the style says already.)
+                    if !t2.is_empty()
+                        && let Some(text) = self.attr(e, "style").and_then(|style| with_value(style, &t1, &t2))
+                    {
+                        check_css(&text).map_err(|m| (1, m))?;
+                        if self.attr(e, "style") != Some(text.as_str()) {
+                            self.write_attr(e, "style", Some(&text));
+                        }
+                        return Ok(Answer::Nothing);
+                    }
+                }
                 let mut map = self.style_map(e);
                 match c.op {
                     110 => {
-                        if !css_property(&t1) {
-                            return refuse(format!("'{}' is not a CSS property.", short(&t1)));
-                        }
-                        check_css(&t2).map_err(|m| (1, m))?;
                         if t2.is_empty() {
                             map.retain(|(k, _)| *k != t1);
                         } else {
@@ -2743,8 +2795,8 @@ impl FrogletWorld {
 /// combinators; lists (`,`). Anything else is refused (FLET3305), where a browser would match more.
 mod selectors {
     use super::{FrogletWorld, MAX_DOM_WORK, MAX_SELECTOR, is_space};
+    use std::borrow::Cow;
     use std::cell::Cell;
-
     pub struct Selector(Vec<Complex>);
 
     struct Complex(Vec<(Compound, char)>);
@@ -2984,31 +3036,35 @@ mod selectors {
     }
 
     fn compound_matches(world: &FrogletWorld, c: &Compound, e: i32) -> bool {
+        // (The node found once: a page that asks for its elements at each picture has each of its nodes asked here.)
+        let Some(node) = world.nodes.get(&e) else { return false };
+        let attr = |name: &str| node.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
         if let Some(tag) = &c.tag
-            && !world.tag_of(e).is_some_and(|t| t.eq_ignore_ascii_case(tag))
+            && !node.tag.as_deref().is_some_and(|t| t.eq_ignore_ascii_case(tag))
         {
             return false;
         }
-        if c.ids.iter().any(|id| world.attr(e, "id") != Some(id.as_str())) {
+        if c.ids.iter().any(|id| attr("id") != Some(id.as_str())) {
             return false;
         }
         if !c.classes.is_empty() {
-            let class = world.attr(e, "class").unwrap_or("");
+            let class = attr("class").unwrap_or("");
             if !c.classes.iter().all(|k| class.split(is_space).any(|t| t == k)) {
                 return false;
             }
         }
         for (name, test) in &c.attrs {
-            let Some(v) = world.attr(e, name) else { return false };
+            let Some(v) = attr(name) else { return false };
             let Some((op, want, ci)) = test else { continue };
-            let (v, want) = if *ci { (v.to_lowercase(), want.to_lowercase()) } else { (v.to_string(), want.clone()) };
+            let (v, want) = if *ci { (Cow::Owned(v.to_lowercase()), Cow::Owned(want.to_lowercase())) } else { (Cow::Borrowed(v), Cow::Borrowed(want.as_str())) };
+            let (v, want) = (&*v, &*want);
             let ok = match op.as_str() {
                 "=" => v == want,
                 "~=" => !want.is_empty() && v.split(is_space).any(|t| t == want),
-                "|=" => v == want || v.starts_with(&format!("{want}-")),
-                "^=" => !want.is_empty() && v.starts_with(&want),
-                "$=" => !want.is_empty() && v.ends_with(&want),
-                _ => !want.is_empty() && v.contains(&want),
+                "|=" => v.strip_prefix(want).is_some_and(|rest| rest.is_empty() || rest.starts_with('-')),
+                "^=" => !want.is_empty() && v.starts_with(want),
+                "$=" => !want.is_empty() && v.ends_with(want),
+                _ => !want.is_empty() && v.contains(want),
             };
             if !ok {
                 return false;
@@ -3381,6 +3437,50 @@ fn drawn_rect_value(layout: &[f64], op: u32) -> i64 {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    /// A property set again is written where it was said, as the whole style written anew would have it.
+    #[test]
+    fn a_value_set_again_is_put_in_its_place() {
+        let slow = |style: &str, name: &str, value: &str| {
+            let mut map: Vec<(String, String)> = Vec::new();
+            for part in style.split(';') {
+                if let Some(i) = part.find(':').filter(|i| *i > 0) {
+                    let (k, v) = (part[..i].trim().to_string(), part[i + 1..].trim().to_string());
+                    match map.iter_mut().find(|(n, _)| *n == k) {
+                        Some(entry) => entry.1 = v,
+                        None => map.push((k, v)),
+                    }
+                }
+            }
+            map.iter_mut().find(|(k, _)| k == name)?.1 = value.to_string();
+            Some(map.iter().map(|(k, v)| format!("{k}: {v};")).collect::<Vec<_>>().join(" "))
+        };
+        for (style, plain) in [
+            ("transform: translate(1px,2px);", true),
+            ("color: red; transform: scale(2); opacity: .5;", true),
+            ("--a: ; transform: x; b: url(http://a/b);", true),
+            ("transform: a", false),
+            ("transform:a;", false),
+            ("transform: a; ", false),
+            ("transform: a;  color: b;", false),
+            ("transform: a;color: b;", false),
+            ("transform: a; transform: b;", false),
+            ("color: a; color: b; transform: c;", false),
+            ("b: url(data:a;b,c); transform: d;", false),
+            (" transform: a;", false),
+            ("transform:  a;", false),
+            ("transform : a;", false),
+            ("color: red;", false),
+            ("", false),
+            (";", false),
+        ] {
+            for value in ["translate(3.5px,4px)", "", "a; b: c", " d "] {
+                let quick = super::with_value(style, "transform", value);
+                assert_eq!(quick.is_some(), plain, "{style}");
+                assert!(quick.is_none() || quick == slow(style, "transform", value), "{style} {value}: {quick:?}");
+            }
+        }
+    }
 
     #[test]
     fn attributes_are_checked_as_the_web_build_checks_them() {

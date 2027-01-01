@@ -26758,6 +26758,7 @@ mod text_fit;
 /// One child of many that changes, and a box that only turns.
 mod one_of_many;
 mod beside_columns;
+mod floats_in_turn;
 /// Boxes painted from a whole device pixel.
 mod settled;
 

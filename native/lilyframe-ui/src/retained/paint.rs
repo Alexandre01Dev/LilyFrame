@@ -204,6 +204,8 @@ pub(crate) struct Extent {
     raised: bool,
     /// It is, or holds, a box of columns.
     columns: bool,
+    /// There is a float among the boxes painted from it (`Painter::flow_from`): in the flow, in no box painted whole.
+    floats: bool,
     /// How many nodes there are in it, itself counted.
     nodes: u32,
 }
@@ -211,7 +213,7 @@ pub(crate) struct Extent {
 impl Default for Extent {
     fn default() -> Extent {
         let nowhere = (f64::INFINITY, f64::NEG_INFINITY);
-        Extent { flow: nowhere, whole: nowhere, layered: false, outlined: false, fixed: false, moved: false, loose: false, raised: false, columns: false, nodes: 1 }
+        Extent { flow: nowhere, whole: nowhere, layered: false, outlined: false, fixed: false, moved: false, loose: false, raised: false, columns: false, floats: false, nodes: 1 }
     }
 }
 
@@ -234,6 +236,13 @@ pub(crate) struct Extents {
     /// The walk's own, kept so that a warm document finds them without allocating: a slot, whether what is in it is found, and
     /// whether the box around it changed itself.
     stack: Vec<(u32, bool, bool)>,
+}
+
+impl Extents {
+    /// Whether there is a float among the boxes painted from a box, once it is one others are painted from.
+    pub(super) fn holds_floats(&self, slot: u32) -> bool {
+        self.of.get(slot as usize).is_some_and(|extent| extent.floats)
+    }
 }
 
 /// What a display list may hold ([`UiDocument::command_budget`]): its `Text` commands against its text, every other
@@ -957,6 +966,7 @@ impl UiDocument {
         let (mut layered, mut outlined, mut fixed, mut moved, mut loose) = (false, style.outline, false, false, false);
         let (mut raised, mut nodes) = (false, 1_u32);
         let mut columns = self.multicols > 0 && super::multicol_container(style);
+        let mut floats = false;
         let mut child = node.first_child;
         let mut count = self.live_count;
         while let Some(c) = child {
@@ -975,6 +985,7 @@ impl UiDocument {
                 }
                 whole = join(whole, inside.whole);
                 layered |= inside.layered || layer != Layer::Flow;
+                floats |= layer == Layer::Flow && (layout.float != crate::flex::Float::None || inside.floats && !self.is_atomic(c));
                 outlined |= inside.outlined;
                 fixed |= inside.fixed;
                 moved |= inside.moved;
@@ -1007,7 +1018,44 @@ impl UiDocument {
         moved |= self.space().is_some_and(|space| space.plane(slot).is_some());
         fixed |= style.layout.position == Position::Fixed;
         moved |= style.layout.position == Position::Sticky;
-        Extent { flow, whole, layered, outlined, fixed, moved, loose, raised, columns, nodes }
+        Extent { flow, whole, layered, outlined, fixed, moved, loose, raised, columns, floats, nodes }
+    }
+
+    /// The top and the bottom, in the page's space, of all that is drawn of `node` and of what is in it, however many boxes that
+    /// is: the scrolls and the transformations around it counted, but not what the host draws past a box (a shadow, a filter).
+    /// None, never what was found before, when the document changed since the last list painted; and where a place does not say
+    /// it: something turned, stuck, fixed, outlined, in columns or in depth, of it or around it (`Extent::everywhere`).
+    pub(crate) fn reach_of(&self, node: NodeId) -> Option<(f64, f64)> {
+        super::committed_node(&self.slots, self.epoch, node)?;
+        let extents = self.extents.try_borrow().ok()?;
+        if extents.found_at != Some((self.scene_revision, self.document_revision)) || self.space().is_some() {
+            return None;
+        }
+        let extent = extents.of.get(node.slot as usize).filter(|extent| !extent.everywhere() && !extent.outlined && !extent.columns)?;
+        let (mut top, mut bottom) = extent.whole;
+        let (mut current, mut out) = (node.slot, false);
+        for _ in 0..crate::layout::MAX_DEPTH {
+            let Some(parent) = self.slots[current as usize].node.as_ref()?.parent else {
+                return (top.is_finite() && bottom.is_finite()).then_some((top, bottom));
+            };
+            let style = &self.styles[parent as usize];
+            if matches!(style.layout.position, Position::Fixed | Position::Sticky) || super::multicol_container(style) {
+                return None;
+            }
+            // (An absolute box goes past those that do not hold it, their scrolls with them.)
+            out = self.passes_by(current, parent, out);
+            if !out {
+                let scrolled = self.scroll_of(parent).1;
+                (top, bottom) = (top - scrolled, bottom - scrolled);
+                if let Some(transform) = style.transform {
+                    let laid = self.slots[parent as usize].node.as_ref()?.rect.filter(|_| transform.axis_aligned())?;
+                    let (_, sy, _, ty) = transform.axis_map(laid.x, laid.y, laid.width, laid.height);
+                    (top, bottom) = (sy * top + ty, sy * bottom + ty);
+                }
+            }
+            current = parent;
+        }
+        None
     }
 
     pub fn paint(&self, sink: &mut impl PaintSink) -> PaintCounts {
@@ -1069,6 +1117,7 @@ impl UiDocument {
             around: Around::default(),
             starts: Vec::new(),
             part: None,
+            phase: Phase::All,
             stretches,
             #[cfg(test)]
             visits: 0,
@@ -1355,12 +1404,14 @@ impl UiDocument {
 
     /// Paint one node's own commands, `out` moved by its ancestors' scroll offsets; returns its frame and whether
     /// what is inside it is painted. Its content (its text, its lines) moves with its own offset too. `placed`: on a
-    /// plane pushed already, its transformation in it (`Painter::open_plane`).
+    /// plane pushed already, its transformation in it (`Painter::open_plane`). `whole`: with what is set in it (`paint_set`), which
+    /// is painted after the floats beside it otherwise.
     fn paint_node<S: PaintSink>(
         &self,
         slot: u32,
         containing: Option<f64>,
         placed: bool,
+        whole: bool,
         out: &mut Counting<'_, S>,
     ) -> (Frame, bool) {
         let style: &Style = &self.styles[slot as usize];
@@ -1492,6 +1543,18 @@ impl UiDocument {
         if let Some(multicol) = style.multicol.filter(|multicol| multicol.is_container() && multicol.has_rule()) {
             self.column_rules(slot, &multicol, content_box, out);
         }
+        if whole {
+            self.paint_set(slot, content_box, (outer, frame.inner), out);
+        }
+        out.shift = caller;
+        (frame, true)
+    }
+
+    /// What is set in a node: its text, its lines, what the host draws in it. `outer` and `inner`: where its box is drawn, and what
+    /// it scrolls.
+    fn paint_set<S: PaintSink>(&self, slot: u32, content_box: PaintRect, (outer, inner): (Map, Map), out: &mut Counting<'_, S>) {
+        let (style, node): (&Style, _) = (&self.styles[slot as usize], self.id_of(slot));
+        out.shift = inner;
         if let Some(leaf) = style.text
             && visible(style.text_rgba)
             && let Some(font) = self.font(leaf.font)
@@ -1527,11 +1590,27 @@ impl UiDocument {
             });
         }
         if style.layout.display.is_block() {
-            out.shift = frame.inner;
+            out.shift = inner;
             self.paint_runs_cached(slot, content_box, out);
         }
-        out.shift = caller;
-        (frame, true)
+    }
+
+    /// Whether something is set in a node (`paint_set`): a text, boxes in its lines, what the host draws.
+    fn is_set_in(&self, slot: u32) -> bool {
+        let style = &self.styles[slot as usize];
+        if style.text.is_some() || style.content.is_some() {
+            return true;
+        }
+        let boxes = self.boxes();
+        let mut child = if style.layout.display.is_block() { boxes.first_child(slot) } else { None };
+        for _ in 0..self.live_count {
+            let Some(current) = child else { return false };
+            if self.lined(current) || self.styles[current as usize].layout.display == Display::Contents {
+                return true;
+            }
+            child = self.slots[current as usize].node.as_ref().and_then(|node| node.next_sibling);
+        }
+        false
     }
 
     /// The fragments of a box the columns placed over several (runs of them, `Workspace::box_fragments`), no more than `most`.
@@ -1847,7 +1926,7 @@ impl UiDocument {
     }
 
     /// An inline box or a text run whose fragments are painted with its container's lines.
-    fn lined(&self, slot: u32) -> bool {
+    pub(super) fn lined(&self, slot: u32) -> bool {
         self.in_lines(slot) && self.styles[slot as usize].content.is_none()
     }
 
@@ -3715,6 +3794,33 @@ impl UiDocument {
     }
 }
 
+impl UiDocument {
+    /// Whether a box is painted whole in its turn (`Painter::atomic`).
+    pub(super) fn is_atomic(&self, slot: u32) -> bool {
+        let style = &self.styles[slot as usize];
+        let layout = &style.layout;
+        if layout.float != crate::flex::Float::None || (layout.inline && (layout.display != Display::Block || style.content.is_some())) {
+            return true;
+        }
+        let parent = self.slots[slot as usize].node.as_ref().and_then(|node| node.parent);
+        parent.is_some_and(|parent| matches!(self.styles[parent as usize].layout.display, Display::Flex | Display::Grid))
+    }
+}
+
+/// What of the boxes in the flow is painted now, in a stacking context, a positioned box or a box painted whole (CSS 2, appendix
+/// E.2, steps 4, 5 and 7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Phase {
+    /// No float among them: each with what is set in it, in tree order.
+    All,
+    /// The backgrounds and the borders of the blocks.
+    Blocks,
+    /// The floats, each whole.
+    Floats,
+    /// What is set in lines, the boxes in them, the items of a flex box or a grid, what the host draws.
+    Lines,
+}
+
 /// A stacking context gathered for its layer: its `z-index`, its place among those gathered with it (tree order),
 /// and its slot.
 pub(crate) type Gathered = (i32, u32, u32);
@@ -3785,6 +3891,8 @@ struct Painter<'d, 'a, S: PaintSink> {
     starts: Vec<(u32, Map)>,
     /// The part of the innermost box drawn in parts the walk is in (`parts`).
     part: Option<Part>,
+    /// What of the flow is painted (`Painter::flow_from`).
+    phase: Phase,
     /// What the last paint gave of the boxes nothing changed in.
     stretches: Stretches,
     #[cfg(test)]
@@ -4033,7 +4141,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         if self.hidden() {
             return (Frame { slot, ..NO_FRAME }, self.document.lets_out(slot));
         }
-        let (frame, enter) = self.document.paint_node(slot, containing, placed, &mut self.out);
+        let (frame, enter) = self.document.paint_node(slot, containing, placed, !self.holds_floats(slot), &mut self.out);
         if enter || !self.document.lets_out(slot) || self.document.geometry(slot, containing).is_none() {
             return (frame, enter);
         }
@@ -4116,7 +4224,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             if self.layers {
                 self.layers_of(slot, depth, Sign::Negative);
             }
-            self.flow(slot, depth);
+            self.flow_from(slot, depth);
             self.outlines(slot, depth);
             debug_assert_eq!(self.pending_len, mark);
         }
@@ -4223,7 +4331,47 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         Plane::Behind
     }
 
-    /// The in-flow boxes inside `slot` (at `depth`) that are not positioned, with theirs, in tree order.
+    /// `Extents::holds_floats`: its own box is then painted without what is set in it.
+    fn holds_floats(&self, slot: u32) -> bool {
+        self.extents.holds_floats(slot)
+    }
+
+    /// The boxes painted from `slot` (at `depth`), a stacking context, a positioned box or one painted whole: those in its flow. In
+    /// one walk; or, with a float among them, the blocks, then the floats, then what is in lines, that of `slot` itself first.
+    fn flow_from(&mut self, slot: u32, depth: usize) {
+        let around = std::mem::replace(&mut self.phase, Phase::All);
+        if self.holds_floats(slot) {
+            for phase in [Phase::Blocks, Phase::Floats, Phase::Lines] {
+                self.phase = phase;
+                if phase == Phase::Lines {
+                    self.set_in(slot, depth);
+                }
+                self.flow(slot, depth);
+            }
+        } else {
+            self.flow(slot, depth);
+        }
+        self.phase = around;
+    }
+
+    /// What is set in `slot`, painted or entered at `depth`: in its turn after the floats.
+    #[inline(never)]
+    fn set_in(&mut self, slot: u32, depth: usize) {
+        if self.hidden() || self.document.lined(slot) || !self.document.is_set_in(slot) {
+            return;
+        }
+        let containing = self.containing(slot, depth.checked_sub(1));
+        let Some(geometry) = self.document.geometry(slot, containing) else { return };
+        self.flush();
+        let frame = self.frames[depth];
+        self.out.part = self.part.filter(|_| frame.parted);
+        let shift = self.out.shift;
+        self.document.paint_set(slot, geometry.content_box, (frame.outer, frame.inner), &mut self.out);
+        self.out.shift = shift;
+    }
+
+    /// The in-flow boxes inside `slot` (at `depth`) that are not positioned, with theirs, in tree order: what is painted of them
+    /// in this phase.
     fn flow(&mut self, slot: u32, depth: usize) {
         // A fixed box is a context, never in the flow.
         if self.hidden() {
@@ -4241,10 +4389,41 @@ impl<S: PaintSink> Painter<'_, '_, S> {
                     self.flow(current, depth + 1);
                 }
             } else if self.document.layer(current) == Layer::Flow && !self.out_of_band(current, depth) {
-                self.in_turn(current, depth, StretchTurn::Flow, |painter| painter.flow_box(current, depth));
+                match self.phase {
+                    Phase::All => self.in_turn(current, depth, StretchTurn::Flow, |painter| painter.flow_box(current, depth)),
+                    phase => self.flow_in(phase, current, depth),
+                }
             }
             child = self.next_sibling(current, &mut steps);
         }
+    }
+
+    /// `flow`'s step beside floats: what is painted in `phase` of the in-flow box `current` (a child of the box at `depth`).
+    #[inline(never)]
+    fn flow_in(&mut self, phase: Phase, current: u32, depth: usize) {
+        let floating = self.document.styles[current as usize].layout.float != crate::flex::Float::None;
+        if self.atomic(current) {
+            if phase == if floating { Phase::Floats } else { Phase::Lines } {
+                self.flush();
+                self.in_turn(current, depth, StretchTurn::Flow, |painter| painter.flow_box(current, depth));
+            }
+            return;
+        }
+        let turn = match phase {
+            Phase::Blocks => return self.in_turn(current, depth, StretchTurn::Blocks, |painter| painter.flow_box(current, depth)),
+            Phase::Floats if !self.holds_floats(current) => return,
+            Phase::Floats => StretchTurn::Floats,
+            _ => StretchTurn::Lines,
+        };
+        self.in_turn(current, depth, turn, |painter| {
+            if let Some(mark) = painter.enter_unpainted(current, depth) {
+                if phase == Phase::Lines {
+                    painter.set_in(current, depth + 1);
+                }
+                painter.flow(current, depth + 1);
+                painter.leave(mark);
+            }
+        });
     }
 
     /// Whether `slot`, painted as `frame`, holds what is in it where the page's scroll does not take it (`Frame::held`).
@@ -4323,14 +4502,21 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         self.out.shift = self.frames[depth].inner;
         let parted = self.parted_in(current, self.frames[depth].parted);
         self.out.part = self.part.filter(|_| parted);
-        let (mut frame, enter) = self.document.paint_node(current, containing, false, &mut self.out);
+        // (Of a block beside floats, its own box alone: `flow_in`.)
+        let whole = self.phase != Phase::Blocks && !self.holds_floats(current);
+        let (mut frame, enter) = self.document.paint_node(current, containing, false, whole, &mut self.out);
         frame.parted = parted;
         frame.held = self.frames[depth].held || frame.pushed;
         frame.band = self.band_in(current, &frame, self.frames[depth].band);
         self.frames[depth + 1] = frame;
         let atomic = self.outlines && self.atomic(current);
         if enter && depth + 2 < DEPTH {
-            self.flow(current, depth + 1);
+            // (In one walk, a box that has floats of its own is painted whole: else those around it would have them.)
+            if self.phase == Phase::Blocks || self.phase == Phase::All && !self.holds_floats(current) {
+                self.flow(current, depth + 1);
+            } else {
+                self.flow_from(current, depth + 1);
+            }
             if atomic {
                 self.outlines(current, depth + 1);
             }
@@ -4402,7 +4588,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         self.lifted_lines(current, depth + 1);
         let inside = enter && depth + 2 < DEPTH;
         if inside {
-            self.flow(current, depth + 1);
+            self.flow_from(current, depth + 1);
             self.outlines(current, depth + 1);
         }
         if shown {
@@ -4705,22 +4891,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
     /// Flexbox §5.4 and Grid §9 for items): a float, an atomic inline (an inline-level box that is not an inline box:
     /// inline-block, inline-flex, inline-grid, inline-table, a measured leaf), a flex or grid item.
     fn atomic(&self, slot: u32) -> bool {
-        let style = &self.document.styles[slot as usize];
-        let layout = &style.layout;
-        if layout.float != crate::flex::Float::None
-            || (layout.inline && (layout.display != Display::Block || style.content.is_some()))
-        {
-            return true;
-        }
-        self.document.slots[slot as usize]
-            .node
-            .and_then(|node| node.parent)
-            .is_some_and(|parent| {
-                matches!(
-                    self.document.styles[parent as usize].layout.display,
-                    Display::Flex | Display::Grid
-                )
-            })
+        self.document.is_atomic(slot)
     }
 
     /// A `display: contents` node: no box, no clip, no scroll of its own.

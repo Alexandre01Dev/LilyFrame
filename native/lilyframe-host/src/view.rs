@@ -1114,6 +1114,8 @@ pub struct View {
     height_for: Option<(u64, u64)>,
     /// Bumped each time what is fixed and clipped is looked for again.
     pub(crate) subtrees_version: u64,
+    /// The nodes that drag the window or keep from it (`app_regions`), as found at that `subtrees_version` of that page.
+    pub(crate) region_nodes: std::cell::RefCell<Option<((u64, u64, usize), Vec<usize>)>>,
     /// The nodes whose places are by anchors (`resolve_anchors`), as found at that `subtrees_version`; with those that
     /// are anchors, all the nodes with an anchor spec.
     anchored: Option<(u64, Vec<usize>)>,
@@ -1678,7 +1680,7 @@ impl View {
             box_looks: _, page_bar: _, box_geometry: _, clip_textures: _, cut_sides: _, squashed: _, shape_parts: _, strokes: _, line_ends: _, clip_texts: _, media_nodes: _, ellipsis_lines: _, ellipsis_clips: _,
             native_gutter: _, rest_look: _, cursor_key: _, cursor_generation: _,
             frames_listed: _, wake: _, snapping: _, fonts_for_faces: _, height_for: _,
-            subtrees_version: _, anchored: _, anchor_nodes: _, view_anchored: _, anchor_written: _, core_anchors: _, on_paths: _,
+            subtrees_version: _, region_nodes: _, anchored: _, anchor_nodes: _, view_anchored: _, anchor_written: _, core_anchors: _, on_paths: _,
             sticky_for: _, sticky_at: _, sticky_boxes: _, sticky_of: _, sticky_offsets: _, iframes: _, iframe_nodes: _, own_fonts: _, fonts_changed: _,
             animations_started: _, clocks_set: _, late_moments: _, motion_stale: _, motion_stale_lays: _, motion_core_transformed: _, frame_step: _,
             text_corrected: _, shown_rasters: _, twin_rasters: _, new_rasters: _, gradient_bands: _, rasters_pending: _, painted: _, late_svgs: _,
@@ -2412,6 +2414,7 @@ impl View {
             fonts_for_faces: HashMap::new(),
             height_for: None,
             subtrees_version: 0,
+            region_nodes: Default::default(),
             anchored: None,
             anchor_nodes: Vec::new(),
             view_anchored: Vec::new(),

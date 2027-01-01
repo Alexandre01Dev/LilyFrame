@@ -68,7 +68,7 @@ fn a_scrolling_box_paints_the_rows_near_its_clip() {
 #[test]
 fn a_band_leaves_out_what_no_clip_shows() {
     let mut random = Seeded(0x0ba2_d5ee);
-    let (mut left_out, mut kept) = (0usize, 0usize);
+    let (mut left_out, mut kept, mut reaches) = (0usize, 0usize, 0usize);
     for page in 0..400 {
         let (mut document, font) = document();
         let mut text = String::new();
@@ -118,6 +118,7 @@ fn a_band_leaves_out_what_no_clip_shows() {
             }
             document.set_paint_window(None);
             let whole = document.display_list();
+            reaches += reaches_hold(&document, &ids, &parents, &whole, page);
             // Wide enough to leave nothing out by itself, then the page's own.
             for band in [(-1e12, 1e12), (100.0, 400.0)] {
                 document.set_paint_window(Some(band));
@@ -129,6 +130,123 @@ fn a_band_leaves_out_what_no_clip_shows() {
         }
     }
     assert!(left_out > 1000 && kept > 10_000, "{left_out} left out, {kept} kept");
+    assert!(reaches > 5000, "{reaches} reaches said");
+}
+
+/// What is said of how far each box reaches (`UiDocument::reach_of`) holds all that `whole` shows of it and of what is in it.
+/// How many say it.
+fn reaches_hold(document: &UiDocument, ids: &[NodeId], parents: &[Option<usize>], whole: &DisplayList, page: usize) -> usize {
+    // From where to where each box shows, down the page; None: through a matrix, in no clip.
+    let mut shown = vec![Some((f64::INFINITY, f64::NEG_INFINITY)); ids.len()];
+    let mut open = vec![(f64::NEG_INFINITY, f64::INFINITY)];
+    let (mut turned, mut around) = (0usize, (0.0, 0.0));
+    // The matrices along the axes (an uneven scale over a text): how high they make things, and how far down they put them.
+    let mut maps = vec![Some((1.0, 0.0))];
+    for command in &whole.commands {
+        let ends = |rect: &PaintRect| {
+            let (high, down) = maps.last().unwrap().unwrap_or((1.0, 0.0));
+            (high * rect.y + down, high * (rect.y + rect.height) + down)
+        };
+        let (node, rect) = match command {
+            PaintCommand::PushClip { rect, .. } => {
+                let (top, bottom) = *open.last().unwrap();
+                let (from, to) = ends(rect);
+                open.push((top.max(from), bottom.min(to)));
+                continue;
+            }
+            PaintCommand::PushTransform { matrix: [_, b, c, d, _, f], .. } if turned == 0 && *b == 0.0 && *c == 0.0 && *d > 0.0 => {
+                let (high, down) = maps.last().unwrap().unwrap();
+                maps.push(Some((high * d, high * f + down)));
+                open.push(*open.last().unwrap());
+                continue;
+            }
+            PaintCommand::PushTransform { .. } | PaintCommand::PushPlane { .. } => {
+                maps.push(None);
+                if turned == 0 {
+                    around = *open.last().unwrap();
+                }
+                turned += 1;
+                open.push((f64::NEG_INFINITY, f64::INFINITY));
+                continue;
+            }
+            PaintCommand::PopTransform { .. } => {
+                turned -= usize::from(maps.pop().unwrap().is_none());
+                open.pop();
+                continue;
+            }
+            PaintCommand::PopClip { .. } => {
+                open.pop();
+                continue;
+            }
+            PaintCommand::Fill { node, rect, .. }
+            | PaintCommand::Border { node, rect, .. }
+            | PaintCommand::Content { node, rect, .. }
+            | PaintCommand::Outline { node, rect, .. }
+            | PaintCommand::ColumnRule { node, rect, .. } => (*node, *rect),
+            PaintCommand::Text { node, line, .. } => (*node, *line),
+        };
+        let Some(at) = ids.iter().position(|id| *id == node) else { continue };
+        let (top, bottom) = *open.last().unwrap();
+        // (What is turned in a box that clips shows in it, wherever that is.)
+        let (from, to) = ends(&rect);
+        let (top, bottom) = if turned > 0 { around } else { (top.max(from), bottom.min(to)) };
+        if turned > 0 && !(top.is_finite() && bottom.is_finite()) {
+            shown[at] = None;
+            continue;
+        }
+        if top < bottom {
+            shown[at] = shown[at].map(|(first, last)| (first.min(top), last.max(bottom)));
+        }
+    }
+    // (A box comes after the one it is in.)
+    for at in (1..ids.len()).rev() {
+        let around = parents[at].unwrap();
+        shown[around] = shown[around].zip(shown[at]).map(|(a, b)| (a.0.min(b.0), a.1.max(b.1)));
+    }
+    let mut said = 0;
+    for (at, &id) in ids.iter().enumerate() {
+        let Some((top, bottom)) = document.reach_of(id) else { continue };
+        said += 1;
+        let Some((first, last)) = shown[at] else { panic!("page {page}, box {at}: something of it is turned, and it is said to reach from {top} to {bottom}") };
+        assert!(first > last || top <= first + 1e-6 && bottom >= last - 1e-6, "page {page}, box {at}: shown from {first} to {last}, said from {top} to {bottom}");
+    }
+    said
+}
+
+/// A box a long way down, in a list scrolled and in one twice as high: where it is, with what is in it; and nothing once the
+/// document changed, until it is painted again.
+#[test]
+fn how_far_a_box_reaches_is_said_of_the_page_as_painted_alone() {
+    let (mut document, _) = document();
+    let mut taller = row(400.0);
+    taller.transform = Some(Transform { d: 2.0, ..Transform::IDENTITY });
+    let operations = [
+        insert(None, block_of(Some(1000.0), Some(600.0))),
+        insert(Some(0), scrolling(row(300.0))),
+        insert(Some(1), row(1000.0)),
+        insert(Some(1), row(50.0)),
+        insert(Some(3), row(120.0)),
+        insert(Some(0), taller),
+        insert(Some(5), row(30.0)),
+    ];
+    let ids = apply(&mut document, &operations, "");
+    assert_eq!(document.reach_of(ids[3]), None, "not painted yet");
+    document.display_list();
+    // (What hangs under the row counts, not the row's own height alone; the list shows no more than its box.)
+    let below = (1000.0, 1120.0);
+    assert_eq!((document.reach_of(ids[4]), document.reach_of(ids[3])), (Some(below), Some(below)));
+    assert_eq!(document.reach_of(ids[1]), Some((0.0, 300.0)));
+    assert_eq!(document.reach_of(ids[6]), Some((300.0, 360.0)), "twice as high as laid out");
+    // A scroll needs no new list.
+    document.set_scroll(ids[1], 0.0, 250.0).unwrap();
+    assert_eq!(document.reach_of(ids[4]), Some((below.0 - 250.0, below.1 - 250.0)));
+    apply(&mut document, &[patch(ids[2], fields::RGBA, Style { rgba: 0x1122_33ff, ..Style::default() })], "");
+    assert!(ids.iter().all(|&id| document.reach_of(id).is_none()), "out of date");
+    document.display_list();
+    assert_eq!(document.reach_of(ids[4]), Some((below.0 - 250.0, below.1 - 250.0)));
+    apply(&mut document, &[Mutation::RemoveSubtree { target: NodeRef::Existing(ids[4]) }], "");
+    document.display_list();
+    assert_eq!(document.reach_of(ids[4]), None, "it went");
 }
 
 /// Checks `part` against `whole`, and counts the drawing commands left out and kept.

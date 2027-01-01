@@ -1116,6 +1116,15 @@ impl UiDocumentHandle {
         !self.busy.get() && !self.state.get_mut().poisoned && self.state.get_mut().document.tell_tracks(node, asked)
     }
 
+    /// The top and the bottom of all that is drawn of a node, given by its document, slot and generation, and of what is in it;
+    /// None when that is not known, or not any more (`UiDocument::reach_of`).
+    pub fn reach_of(&mut self, (document, slot, generation): (u64, u32, u32)) -> Option<(f64, f64)> {
+        if self.busy.get() || self.state.get_mut().poisoned {
+            return None;
+        }
+        self.state.get_mut().document.reach_of(NodeId::from_parts(document, slot, generation))
+    }
+
     /// What it told of them (`UiDocument::told_tracks`).
     pub fn told_tracks(&mut self, (document, slot, generation): (u64, u32, u32)) -> Option<crate::flex::Told> {
         let node = NodeId::from_parts(document, slot, generation);
