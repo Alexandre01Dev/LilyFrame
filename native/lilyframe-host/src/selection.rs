@@ -406,6 +406,20 @@ impl TextSelection {
         self.focus = Some(Place { leaf, offset: start + to });
     }
 
+    /// Its two ends, the one it began at first.
+    pub fn ends(&self) -> Option<(Place, Place)> {
+        self.anchor.zip(self.focus)
+    }
+
+    /// What a double or a triple press selected (`held`), extended to a place by whole words, or by whole texts, whichever way.
+    pub fn extend_whole(&mut self, held: (Place, Place), place: Place, words: bool) {
+        if words { self.select_word(place, false) } else { self.select_text(place) }
+        let Some((from, to)) = self.ends() else { return };
+        let at = |p: Place| (self.order_of(p.leaf), p.offset);
+        let ends = if at(from) < at(held.0) { (held.1, from) } else { (held.0, if at(to) > at(held.1) { to } else { held.1 }) };
+        (self.anchor, self.focus) = (Some(ends.0), Some(ends.1));
+    }
+
     fn texts(&self, page: &Page) -> Vec<usize> {
         let mut v: Vec<usize> = self.lines.iter().filter(|l| page.nodes[l.leaf].selectable).map(|l| l.leaf).collect();
         v.sort_by_key(|&n| self.order_of(n));

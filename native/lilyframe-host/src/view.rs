@@ -876,6 +876,8 @@ pub struct View {
     pub(crate) selecting: bool,
     pub(crate) held: bool,
     pub(crate) presses: u32,
+    /// What a double or a triple press selected: a drag from there goes by whole words, or whole texts.
+    pub(crate) pressed_text: Option<(crate::selection::Place, crate::selection::Place)>,
     pub(crate) down_at: Instant,
     pub(crate) down_point: (f32, f32),
     pub(crate) drag_point: (f32, f32),
@@ -1663,7 +1665,7 @@ impl View {
             // And on which of its elements: taken already (`let_go`).
             fields: _, field_scroll: _, field_scroll_y: _, dormant_scrolls: _, script_box_scrolls: _, box_bars: _, box_drag: _,
             scroll_latch: _, keys_scroll_from: _, pressed: _, states_active: _, slider_held: _, clicks: _, form_inputs: _, field_inputs: _,
-            editing: _, edit_caret: _, edit_host: _, selection: _, selection_told: _, pointer_frame: _, hover_frame: _, dates_touched: _,
+            editing: _, edit_caret: _, edit_host: _, selection: _, pressed_text: _, selection_told: _, pointer_frame: _, hover_frame: _, dates_touched: _,
             date_node: _, date_picker: _,
             // Made anew (`View::new`): what is laid out and drawn of the page.
             inspect_id: _, doc: _, options: _, moved_by_window: _, glyph_buf: _, moving_texts: _, quad_buf: _, canvas_at: _, dormant_key: _, pictures_seen: _, media_coming: _, pictures_next: _, ahead: _, pictures_soon: _, pictures_brought: _, pictures_looked: _, fonts_since: _, late_texts_shown: _,
@@ -2288,6 +2290,7 @@ impl View {
             selecting: false,
             held: false,
             presses: 0,
+            pressed_text: None,
             down_at: now - Duration::from_secs(10),
             down_point: (0.0, 0.0),
             drag_point: (0.0, 0.0),
