@@ -3548,7 +3548,9 @@ impl Running {
         // for workers' news or a due timer.
         let waiting = world.pending();
         self.world_pending = waiting;
-        if !woken && !waiting && self.next_due.is_some_and(|due| due > now) {
+        // (The page has its clock in thousandths: what it says is due now may be a hair later than now, which a film's clock, standing still
+        // at 16.66667 ms, never reached. Its tasks waited for good.)
+        if !woken && !waiting && self.next_due.is_some_and(|due| due > now + 0.001) {
             return;
         }
         let next = self.call(world, view, "__lily_pump", &format!("{now:.3}"));
@@ -4405,6 +4407,14 @@ impl Running {
             self.next_due = None;
         }
         some
+    }
+
+    /// The page's clock led to a film's next frame: the animation frame it asked for comes with it, whatever the film's rate. (One asked
+    /// for at 0, as the page loaded, was due at 16.7 ms: the first picture was the page before it.)
+    pub fn lead(&mut self, world: &mut dyn JsWorld, view: &mut View) {
+        let now = format!("{:.3}", self.clock(view));
+        self.call(world, view, "__lily_led", &now);
+        self.next_due = None;
     }
 
     /// Calls one of the page's functions by name (`--eval runScenario`), what it changes applied.

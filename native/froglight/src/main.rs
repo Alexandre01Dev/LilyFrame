@@ -6740,6 +6740,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 };
                 view.lead_clock(clock);
                 let since = Instant::now();
+                s.lead(w, &mut view);
                 if !std::mem::replace(&mut asks_page, true) {
                     let _ = lilyframe_host::scripts::JsWorld::eval(w, give_frames::ASKS, "froglight:give-frames");
                 }
