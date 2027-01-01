@@ -4509,8 +4509,6 @@ mod native_within_tests {
         std::fs::remove_dir_all(&base).ok();
     }
 
-    /// On Windows a native path is in Windows' form already: case folded, as the system folds it.
-    #[cfg(windows)]
     #[test]
     fn a_pictures_head_is_read_again_once_its_file_changed() {
         let path = std::env::temp_dir().join(format!("lilyframe-head-{}.jpg", std::process::id()));
@@ -4543,6 +4541,8 @@ mod native_within_tests {
         assert_eq!(super::image_head(&mut &[b"\x89PNG\r\n\x1a\n".as_slice(), &[0; 9000]].concat()[..], 65536).unwrap().len(), 9008);
     }
 
+    /// On Windows a native path is in Windows' form already: case folded, as the system folds it.
+    #[cfg(windows)]
     #[test]
     fn on_windows_case_is_folded() {
         let base = base("windows");
