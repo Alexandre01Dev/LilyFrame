@@ -72,7 +72,7 @@ pub unsafe fn set_lender(lender: graphic_angle::Lender) -> bool {
     unsafe { graphic_angle::set_lender(lender) }
 }
 #[cfg(windows)]
-pub use graphic_angle::{Lender, is_lent};
+pub use graphic_angle::{Lender, is_lent, keep_stages, stages};
 
 /// Goes by the ANGLE another library of this process holds (its `owner()`), from before the first context; false when
 /// it cannot (graphic_angle::adopt).

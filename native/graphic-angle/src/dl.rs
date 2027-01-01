@@ -35,6 +35,10 @@ impl Lib {
         let h = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), 0x100 | 0x800) };
         if h.is_null() { None } else { Some(Lib(h)) }
     }
+    /// The module, loaded for as long as this is.
+    pub fn handle(&self) -> *mut c_void {
+        self.0
+    }
     pub fn sym(&self, name: &[u8]) -> *mut c_void {
         unsafe extern "system" {
             fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;

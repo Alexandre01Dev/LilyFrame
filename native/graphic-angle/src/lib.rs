@@ -25,6 +25,8 @@ mod shared;
 #[cfg(windows)]
 #[path = "shared_win.rs"]
 mod shared;
+#[cfg(windows)]
+mod stages;
 mod tables;
 
 pub use owner::{adopt, is_lent, owner, set_lender, Lender};
@@ -34,6 +36,8 @@ pub use event::Drawn;
 pub use shared::SharedSurface;
 #[cfg(target_os = "macos")]
 pub use shared::Kept;
+#[cfg(windows)]
+pub use stages::{keep_stages, stages};
 pub use tables::{Egl, Gl};
 
 use std::ffi::{CStr, c_void};
@@ -302,6 +306,8 @@ impl Display {
         if place.gles != place.egl {
             libs.push(dl::Lib::open(&place.gles).ok_or_else(|| Error::NotFound(vec![place.gles.clone()]))?);
         }
+        #[cfg(windows)]
+        stages::watch(libs[libs.len() - 1].handle(), &place.gles);
         let egl = Egl::load(&libs[0]).map_err(Error::Missing)?;
         let gl = Gl::load(&libs[libs.len() - 1]).map_err(Error::Missing)?;
         Ok((egl, gl, libs))

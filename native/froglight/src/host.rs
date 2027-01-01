@@ -321,6 +321,15 @@ pub fn share_canvases(e: &Engine, window: i32) {
     }
 }
 
+/// Windows: an application's WebGL shaders are compiled at its first start alone, and kept beside the engine's own
+/// (graphic_angle's stages.rs; those of its package's folder ShaderCache are not compiled at all). Not for the web's pages.
+pub fn keep_shaders() {
+    #[cfg(all(windows, feature = "webgl"))]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|p| !p.is_empty()) {
+        lilyframe_host::webgl_device::keep_stages(std::path::Path::new(&local).join("FrogEngine").join("ShaderCache"));
+    }
+}
+
 /// Has the pages' WebGL draw with the engine's graphics device, where it can be lent (Direct3D 11), and not with one of
 /// its own; on the engine's thread, before the first page. (FROGLIGHT_WEBGL_DEVICE=own: one of its own.)
 pub fn lend_graphics(e: &Engine) {

@@ -120,7 +120,7 @@ pub mod view;
 /// The graphics device a program's engine lends to its pages' WebGL (`graphic_angle::Lender`).
 #[cfg(all(windows, feature = "webgl"))]
 pub mod webgl_device {
-    pub use lilyframe_webgl::graphic::{Lender, is_lent, set_lender};
+    pub use lilyframe_webgl::graphic::{Lender, is_lent, keep_stages, set_lender, stages};
 }
 mod web_name;
 pub mod web_sites;

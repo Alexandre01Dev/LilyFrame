@@ -4295,6 +4295,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         lilyframe_host::images::tiles::want();
     }
     host::share_canvases(e, window);
+    if (packaged || args.app) && electron_start.is_none() && args.view_out.is_none() {
+        host::keep_shaders();
+    }
     host::lend_graphics(e);
     // A page compiled in the process: its raster images read from its site's folder (a bundle carries its own).
     host.images.set_site(opened.site.clone());
