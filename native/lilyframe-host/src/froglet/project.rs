@@ -1676,13 +1676,20 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_frog_that_ignores_the_request_to_end_is_killed() {
+        use std::io::BufRead;
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
         let dir = folder("timeout-stubborn");
-        let frog = script_frog(&dir, "trap '' TERM\nwhile true; do sleep 1; done");
-        let mut config = ProjectAccess::new(&frog, &dir, Mode::Config, "", "", None).unwrap();
-        config.timeout = Duration::from_millis(200);
-        let started = Instant::now();
-        assert!(operate(&mut config, "schema", "").unwrap_err().contains("did not finish"));
-        assert!(started.elapsed() >= TERM_GRACE && started.elapsed() < TERM_GRACE + Duration::from_secs(8), "{:?}", started.elapsed());
+        let frog = script_frog(&dir, "trap '' TERM\necho ready\nwhile true; do sleep 1; done");
+        let mut child = spawn_when_free(|| Command::new(&frog).stdout(Stdio::piped()).process_group(0).spawn(), Duration::from_millis(50)).unwrap();
+        // (Its own word that it ignores the request from now on: given 200 ms to be ready, it was not on a busy machine, and
+        // ended at once.)
+        let mut said = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut said).unwrap();
+        assert_eq!(said, "ready\n");
+        let asked = Instant::now();
+        stop_tree(&mut child);
+        assert!(asked.elapsed() >= TERM_GRACE && asked.elapsed() < TERM_GRACE + Duration::from_secs(8), "{:?}", asked.elapsed());
+        assert_eq!(child.wait().unwrap().signal(), Some(9), "killed");
     }
 
     #[cfg(unix)]
