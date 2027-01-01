@@ -4,6 +4,8 @@
 #   CRT=<folder>    Microsoft's own libraries: …/VC/Redist/MSVC/<version>/x64/Microsoft.VC143.CRT            (to be given)
 #   OUT=<folder>    where the folder « Welcome to LilyFrame » and its .zip go                                 (to be given)
 #   SITE=<folder>   the page as native code, build.sh <folder> native's                                       (site/bienvenue/built/native/dist)
+#   SHADERS=<folder> what Direct3D compiles for the visit, so that no start waits for it: an empty folder given as FROG_SHADER_CACHE to a visit gone through once
+#                   from a package without it, on a PC with a graphics card                                   (none: each PC compiles it at its first start, some 5 s of a black window)
 #   FROG=<path>     the frog that compiles the small program that starts FrogLight, in Froglet too             (frog)
 #   BRIDGE=<file>   the JavaScript engine's library with V8 (lilyframe_jsbridge.dll): the application then has the live sites and the browser, as show.sh app shows them: window/, on
 #                   unbound-electron and this machine's Node, which come along (190 MB, 70 zipped): welcome-to-lilyframe-windows-x64-sites.zip.
@@ -12,13 +14,14 @@
 # It is signed by no one.
 # Nothing is downloaded; what is compiled is the small program that starts FrogLight. It replaces only a folder it made itself.
 set -eu
-here=$(cd "$(dirname "$0")" && pwd); win=$here/package/windows; kit=${KIT:?froglight.exe, Engine.dll and ANGLE}; crt=${CRT:?the Visual C++ libraries}; out=${OUT:?the folder to write}; site=${SITE:-$here/built/native/dist}; bridge=${BRIDGE:-}; max=${MAX:-$([ -n "$bridge" ] && echo 220 || echo 60)}
+here=$(cd "$(dirname "$0")" && pwd); win=$here/package/windows; kit=${KIT:?froglight.exe, Engine.dll and ANGLE}; crt=${CRT:?the Visual C++ libraries}; out=${OUT:?the folder to write}; site=${SITE:-$here/built/native/dist}; bridge=${BRIDGE:-}; shaders=${SHADERS:-}; max=${MAX:-$([ -n "$bridge" ] && echo 220 || echo 60)}
 name="Welcome to LilyFrame"; zip=welcome-to-lilyframe-windows-x64${bridge:+-sites}.zip; version=1.0.0.0
 die() { echo "package-windows.sh: $*" >&2; exit 1; }
 w() { cygpath -w "$1"; }
 says() { python3 -I "$(w "$win/version.py")" "$(w "$1")" "$version" "$2" "$name"; }
 for f in "$kit/froglight.exe" "$kit/Engine.dll" "$kit/libEGL.dll" "$kit/libGLESv2.dll" "$crt/msvcp140.dll" "$crt/vcruntime140.dll" "$crt/vcruntime140_1.dll" "$site/app.html" "$site/.lily/froglet/app.dll" "$site/sounds/music.m4a"; do [ -f "$f" ] || die "missing $f"; done
 if [ -n "$bridge" ] && [ ! -f "$bridge" ]; then die "missing $bridge"; fi
+if [ -n "$shaders" ]; then ls "$shaders"/*.dxbc >/dev/null 2>&1 && ls "$shaders"/*.dxbc.refl >/dev/null 2>&1 || die "no compiled shaders in $shaders"; fi
 mkdir -p "$out"; out=$(cd "$out" && pwd); d="$out/$name"; c="$d/app"
 if [ -e "$d" ]; then [ -f "$c/app.lfb" ] || [ -f "$c/window/main.js" ] || die "$d is not a folder of this script: not replaced"; rm -rf "$d"; fi
 stage=$(mktemp -d); trap 'rm -rf "$stage"' EXIT; mkdir -p "$c" "$d/Licences/LICENSES"
@@ -48,6 +51,9 @@ says "$c/FrogLightApp.exe" "FrogLight, LilyFrame's page engine"; says "$c/Engine
 fi
 cp -R "$win/launcher" "$stage/launcher"; (cd "$stage/launcher" && "${FROG:-frog}" build launcher.flet -o launcher.exe); mv "$stage/launcher/launcher.exe" "$d/$name.exe"
 python3 -I "$(w "$win/window.py")" "$(w "$d/$name.exe")" "$(w "$here/../../examples/AppIdentity/icons")" "$(w "$win/app.manifest")"; says "$d/$name.exe" "$name"
+
+# Beside the engine and ANGLE, which read it and never write in it.
+if [ -n "$shaders" ]; then own=${own:-$c}; mkdir "$own/ShaderCache"; cp "$shaders"/*.dxbc "$shaders"/*.dxbc.refl "$own/ShaderCache"/; fi
 
 # 3. The licences.
 cp "$here/../../LICENSE" "$d/Licences"/; for f in AGPL-3.0-only.txt Community.md Enterprise.md EXCLUSIONS.md; do cp "$here/../../LICENSES/$f" "$d/Licences/LICENSES"/; done
