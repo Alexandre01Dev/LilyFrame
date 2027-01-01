@@ -709,6 +709,8 @@ pub struct ImageStore {
     late: Vec<(Arc<late::Job>, u64)>,
     /// The large pictures of plain shapes drawn in parts (`svg_parts`), by who shows them; the last keys that are none.
     parted: HashMap<usize, Parted>,
+    /// Textures of theirs that another took the place of while something else still showed them (a page transition, the page as it was).
+    parted_before: Vec<u32>,
     whole: std::collections::VecDeque<u64>,
     inner_hrefs: Vec<String>,
     /// Each texture uploaded: its bytes, and the last of the host's frames that drew it (`release_undrawn`).
@@ -984,6 +986,7 @@ impl ImageStore {
             redrawn: Vec::new(),
             late: Vec::new(),
             parted: HashMap::new(),
+            parted_before: Vec::new(),
             whole: Default::default(),
             inner_hrefs: Vec::new(),
             held: HashMap::new(),
@@ -1018,6 +1021,11 @@ impl ImageStore {
     /// texture was uploaded, for `again`. None for one that moves, or that waits for a picture in it.
     pub fn stays(&self) -> Option<u64> {
         self.steady.and_then(|t| self.made.get(&t)).map(|m| m.0)
+    }
+
+    /// When a texture was uploaded, for `again`, whatever it is of: for a picture of the page that is kept with the textures it names.
+    pub fn made_at(&self, texture: u32) -> Option<u64> {
+        self.made.get(&texture).map(|m| m.0)
     }
 
     /// A texture that stays, drawn in this frame as it is: false when it was let go since it was given (`stays`).
@@ -1307,7 +1315,16 @@ impl ImageStore {
         let frame = self.frame;
         self.late.retain(|(_, asked)| asked + 2 >= frame);
         self.redrawn.retain(|r| r.frame + REDRAWN_WITHIN >= frame);
-        let gone: Vec<usize> = self.parted.iter().filter(|(_, p)| p.frame + 2 < frame).map(|(&n, _)| n).collect();
+        // (Drawn by its node, or by what keeps a picture of the page and says so at each frame: `again`.)
+        let held = &self.held;
+        let drawn = |texture: u32, by_node: u64| held.get(&texture).map_or(by_node, |h| h.1.max(by_node));
+        let gone: Vec<usize> = self.parted.iter().filter(|(_, p)| drawn(p.parts.texture, p.frame) + 2 < frame).map(|(&n, _)| n).collect();
+        let (gone_before, kept): (Vec<u32>, Vec<u32>) = std::mem::take(&mut self.parted_before).into_iter().partition(|&t| drawn(t, 0) + 2 < frame);
+        self.parted_before = kept;
+        for texture in gone_before {
+            self.uncount(texture);
+            self.dropped.push(texture);
+        }
         for n in gone {
             if let Some(texture) = self.parted.remove(&n).map(|p| p.parts.texture).filter(|&t| t != 0) {
                 self.uncount(texture);
@@ -1410,8 +1427,13 @@ impl ImageStore {
         let parts = Rc::new(parts);
         let before = self.parted.insert(n, Parted { key: hash, frame, parts: parts.clone() });
         if let Some(texture) = before.map(|p| p.parts.texture).filter(|&t| t != 0 && t != parts.texture) {
-            self.uncount(texture);
-            self.dropped.push(texture);
+            // (In the list being made already: it goes once no frame draws it, `begin_frame`.)
+            if self.held.get(&texture).is_some_and(|h| h.1 == frame) {
+                self.parted_before.push(texture);
+            } else {
+                self.uncount(texture);
+                self.dropped.push(texture);
+            }
         }
         Some(parts)
     }
@@ -2518,7 +2540,7 @@ impl ImageStore {
         self.texture_bytes = 0;
         self.held.clear();
         self.made.clear();
-        let parted: Vec<u32> = self.parted.drain().map(|(_, p)| p.parts.texture).collect();
+        let parted: Vec<u32> = self.parted.drain().map(|(_, p)| p.parts.texture).chain(self.parted_before.drain(..)).collect();
         self.uploaded.drain().map(|(_, t)| t.texture).chain(parted).filter(|&t| t != 0).collect()
     }
 

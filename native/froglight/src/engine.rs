@@ -123,6 +123,7 @@ pub(crate) mod os {
 }
 
 /// Exports an engine may lack.
+#[cfg_attr(test, derive(Default))]
 pub struct Optional {
     pub window_set_transparency_hint: Option<unsafe extern "C" fn(i32)>,
     pub glfw_get_window_attrib: Option<unsafe extern "C" fn(*mut GlfwWindow, i32) -> i32>,
@@ -302,6 +303,20 @@ macro_rules! engine {
         }
 
         impl Engine {
+            /// An engine for a test that needs no graphics card: it gives the functions it lets its host call, any other ends the program.
+            #[cfg(test)]
+            pub fn without_a_card() -> Engine {
+                unsafe extern "C" fn unexpected() {
+                    eprintln!("an export of the engine this test does not stand in for was called");
+                    std::process::abort();
+                }
+                Engine {
+                    optional: Optional::default(),
+                    // SAFETY: called with whatever arguments, it reads none and never comes back.
+                    $($name: unsafe { std::mem::transmute::<unsafe extern "C" fn(), unsafe extern "C" fn($($arg),*) $(-> $ret)?>(unexpected) },)*
+                }
+            }
+
             /// Loads the engine (`Engine.dll`, `Engine.dylib`) from `path` and resolves every export FrogLight needs.
             pub fn load(path: &std::path::Path) -> Result<Engine, String> {
                 let library = os::Library::open(path)?;
