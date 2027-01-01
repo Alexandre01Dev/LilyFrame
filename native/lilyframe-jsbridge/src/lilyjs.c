@@ -1998,10 +1998,72 @@ extern void lilyjs_family_give(const void *family, size_t n);
 #  define family_usable(p) _msize((void *)(p))
 #elif defined(__APPLE__)
 #  include <malloc/malloc.h>
-#  define family_usable(p) malloc_size(p)
+#  define family_usable(p) large_counted(p)
 #else
 #  include <malloc.h>
 #  define family_usable(p) malloc_usable_size((void *)(p))
+#endif
+
+#if defined(__APPLE__)
+/* macOS keeps the large blocks it was given back, and gives one again for less: 48 MB for an array of 24, or 80 for 48, and malloc_size says what
+   the block is. A page that had let a large array go was charged for it again with the next, smaller one, and refused what it had a right to. So a block
+   of LARGE or more that is well past what was asked counts for what was asked, and its end goes back to the system meanwhile (MADV_FREE_REUSABLE: no
+   longer in this process's memory, its address still the block's). Those blocks alone are listed here, few at any time; one that is made smaller where it
+   is goes on counting for what it was, for its end is not known to be unused. */
+#  define LARGE ((size_t)1 << 20)
+#  define LARGE_PAGE ((size_t)1 << 14)
+static struct {
+    pthread_mutex_t lock;
+    struct { const void *block; size_t counts; } *all;
+    size_t length, room;
+} large_blocks = { .lock = PTHREAD_MUTEX_INITIALIZER };
+
+/* What block `p` counts for. `gone`: it is listed no more. */
+static size_t large_look(const void *p, int gone)
+{
+    size_t counts = malloc_size(p);
+    if (counts < LARGE)
+        return counts;
+    pthread_mutex_lock(&large_blocks.lock);
+    for (size_t i = 0; i < large_blocks.length; i++)
+        if (large_blocks.all[i].block == p) {
+            counts = large_blocks.all[i].counts;
+            if (gone)
+                large_blocks.all[i] = large_blocks.all[--large_blocks.length];
+            break;
+        }
+    pthread_mutex_unlock(&large_blocks.lock);
+    return counts;
+}
+static size_t large_counted(const void *p) { return large_look(p, 0); }
+
+/* Block `p` counts for `size` bytes, to the page, when it is well past them. (No block is twice as large as what was asked, or more.) */
+static void large_list(const void *p, size_t size)
+{
+    if (size < LARGE / 2)
+        return;
+    size_t whole = malloc_size(p), counts = (size + LARGE_PAGE - 1) & ~(LARGE_PAGE - 1);
+    if (whole < LARGE || whole <= counts + LARGE / 16)
+        return;
+    pthread_mutex_lock(&large_blocks.lock);
+    if (large_blocks.length == large_blocks.room) {
+        size_t room = large_blocks.room ? 2 * large_blocks.room : 16;
+        void *all = realloc(large_blocks.all, room * sizeof *large_blocks.all);
+        if (all == NULL) {
+            pthread_mutex_unlock(&large_blocks.lock);
+            return;
+        }
+        large_blocks.all = all;
+        large_blocks.room = room;
+    }
+    large_blocks.all[large_blocks.length].block = p;
+    large_blocks.all[large_blocks.length++].counts = counts;
+    pthread_mutex_unlock(&large_blocks.lock);
+    madvise((char *)p + counts, whole - counts, MADV_FREE_REUSABLE);
+}
+#else
+#  define large_look(p, gone) family_usable(p)
+#  define large_list(p, size) ((void)0)
 #endif
 
 /* size bytes (zeroed or not), counted first; what the allocator gave beyond them counted after. */
@@ -2010,6 +2072,8 @@ static void *family_alloc(const void *family, size_t size, int zeroed)
     if (!lilyjs_family_take(family, size))
         return NULL;
     void *p = zeroed ? calloc(1, size) : malloc(size);
+    if (p != NULL)
+        large_list(p, size);
     if (p == NULL) {
         lilyjs_family_give(family, size);
         return NULL;
@@ -2026,7 +2090,7 @@ static void family_release(const void *family, void *p)
 {
     if (p == NULL)
         return;
-    lilyjs_family_give(family, family_usable(p));
+    lilyjs_family_give(family, large_look(p, 1));
     free(p);
 }
 
@@ -2042,13 +2106,30 @@ static void *family_resize(const void *family, void *p, size_t size)
     size_t old = family_usable(p);
     if (size > old && !lilyjs_family_take(family, size - old))
         return NULL;
+#if defined(__APPLE__)
+    /* (Before the block is the allocator's to give to another thread. Its end is the process's again, for what it may grow into.) */
+    size_t whole = old < LARGE / 2 ? old : malloc_size(p);
+    int listed = old < whole;
+    if (listed) {
+        large_look(p, 1);
+        madvise((char *)p + old, whole - old, MADV_FREE_REUSE);
+    }
+#endif
     void *q = realloc(p, size);
     size_t counted = size > old ? size : old;
     if (q == NULL) {
+#if defined(__APPLE__)
+        if (listed)
+            large_list(p, old);
+#endif
         if (size > old)
             lilyjs_family_give(family, size - old);
         return NULL;
     }
+#if defined(__APPLE__)
+    /* (Made smaller where it is, it counts as it did; grown, or elsewhere, for what was asked.) */
+    large_list(q, q == p && size < old ? old : size);
+#endif
     size_t now = family_usable(q);
     if (now > counted)
         lilyjs_family_add(family, now - counted);

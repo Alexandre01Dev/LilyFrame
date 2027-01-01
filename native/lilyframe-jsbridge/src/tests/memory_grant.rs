@@ -204,3 +204,28 @@ fn what_is_refused_has_the_garbage_collected() {
     }
     assert_eq!(hold(&w, 20), "ok", "{} MB in use", in_use(&w) >> 20);
 }
+
+/// An array counts for what it holds, whatever block the system's allocator gave it: macOS gives a large block that was let go of for a smaller array, up to
+/// twice as large (48 MB for 24), and the page was charged for the block. Arrays of a few sizes, taken and let go of in any order.
+#[test]
+fn an_array_counts_for_what_it_holds_not_for_the_block_it_was_given() {
+    let w = page("capability scripts memory=512M");
+    w.eval("globalThis.slots = [0, 0, 0, 0, 0, 0]; 0");
+    let empty = in_use(&w) as i64;
+    let (mut held, mut seed) = ([0i64; 6], 8u64);
+    let mut any = |n: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % n
+    };
+    for step in 0..600 {
+        let k = any(6) as usize;
+        held[k] = if held[k] != 0 { 0 } else { [48, 24, 48, 24, 16, 64][any(6) as usize] };
+        w.eval(&format!("slots[{k}] = {} ? new Uint8Array({} * 1048576) : 0; 0", held[k], held[k]));
+        let (all, counted) = (held.iter().sum::<i64>(), in_use(&w) as i64 - empty);
+        assert!((counted - (all << 20)).abs() < 2 << 20, "step {step}: {held:?}, {all} MB, counted {:.1}", counted as f64 / 1048576.0);
+    }
+    // One made smaller where it is counts for no less than the block it keeps.
+    w.eval("slots = []; globalThis.b = new ArrayBuffer(80 << 20); b = b.transfer(50 << 20); 0");
+    let counted = in_use(&w) as i64 - empty;
+    assert!((49 << 20..82 << 20).contains(&counted), "{counted}");
+}
