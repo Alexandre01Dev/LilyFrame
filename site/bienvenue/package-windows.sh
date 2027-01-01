@@ -10,6 +10,7 @@
 #   BRIDGE=<file>   the JavaScript engine's library with V8 (lilyframe_jsbridge.dll): the application then has the live sites and the browser, as show.sh app shows them: window/, on
 #                   unbound-electron and this machine's Node, which come along (190 MB, 70 zipped): welcome-to-lilyframe-windows-x64-sites.zip.
 #                   None: neither (--grant web-views is of FrogLight on a Mac for now, docs/froglight.md), and the visit ends by its last page
+#   ENGINE_COMMIT=, FROGLET_COMMIT=   the commits Engine.dll and the page's frog were made from: Licences/VERSION.txt says them, or that they were not said   (not said)
 #   MAX=<MB>        the most the folder may weigh, a MB being 1 000 000 bytes                                 (60; 220 with BRIDGE)
 # It is signed by no one.
 # Nothing is downloaded; what is compiled is the small program that starts FrogLight. It replaces only a folder it made itself.
@@ -58,7 +59,7 @@ if [ -n "$shaders" ]; then own=${own:-$c}; mkdir "$own/ShaderCache"; cp "$shader
 # 3. The licences.
 cp "$here/../../LICENSE" "$d/Licences"/; for f in AGPL-3.0-only.txt Community.md Enterprise.md EXCLUSIONS.md; do cp "$here/../../LICENSES/$f" "$d/Licences/LICENSES"/; done
 cp "$here/licences/THIRD-PARTY-NOTICES.txt" "$site/fonts/FiraSans-LICENSE.txt" "$d/Licences"/; cp "$win/THIRD-PARTY.txt" "$d/Licences/THIRD-PARTY-WINDOWS.txt"; if [ -n "$bridge" ]; then cp "$here/package/V8.txt" "$d/Licences"/; fi
-echo "LilyFrame $(git -C "$here" rev-parse --short HEAD 2>/dev/null || echo '(commit not known)')" > "$d/Licences/VERSION.txt"
+{ echo "LilyFrame $(git -C "$here" rev-parse --short HEAD 2>/dev/null || echo '(commit not known)')"; echo "FrogEngine-CPP ${ENGINE_COMMIT:-(commit not said)}"; echo "Froglet ${FROGLET_COMMIT:-(commit not said)}"; } > "$d/Licences/VERSION.txt"
 
 # 4. What would stop it elsewhere, or show where it was made, stops the script; then the .zip, the same bytes for the same files.
 python3 -I "$(w "$win/zip.py")" "$(w "$d")" "$(w "$page")" "$(w "$out/$zip")" "$max"
