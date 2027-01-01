@@ -7,10 +7,11 @@
 //! - the folder ShaderCache beside ANGLE's library, which comes with the application and is only read;
 //! - the folder stages are kept in: FROG_SHADER_CACHE's (the engine's variable: a folder, or 0 for neither), else the one the
 //!   program gives (`keep_stages`), else none. A program that shows the web's pages gives none: how long a shader takes would tell
-//!   a page what another has shown;
+//!   a page what another has shown; nor does a program run as administrator have one, where the user's other programs write;
 //!
-//! and is compiled when neither has it. What is read is no more trusted than what the compiler gives: Direct3D checks it when a
-//! shader is made of it.
+//! and is compiled when neither has it. Each file ends with the SHA-256 of what is before: one a disk has changed is made again, where
+//! Direct3D would refuse it at every start, and its program would never be linked. That says nothing of who wrote it: like the rest of
+//! an application and of its user's folder, these files are the user's. Direct3D checks a stage itself when a shader is made of it.
 //!
 //! How: ANGLE asks Windows for `D3DCompile` by its name, through the import of `GetProcAddress` of libGLESv2.dll. That import, in this
 //! process's memory and nowhere else, leads to `ask`, which gives `compile` for that one name. An ANGLE without it compiles as before.
@@ -44,11 +45,12 @@ struct Places {
     /// Beside the library: read only.
     ready: Option<PathBuf>,
     kept: Option<PathBuf>,
-    /// The bytes `kept` holds, counted at the first stage written; no more is written past `MOST`.
-    held: AtomicU64,
+    /// The bytes this process wrote in `kept` since it was last made smaller (`trim`); `UNCOUNTED` before the first.
+    written: AtomicU64,
 }
 
 const UNCOUNTED: u64 = u64::MAX;
+/// The most `kept` holds of ours: past it the oldest go, down to half.
 const MOST: u64 = 64 << 20;
 const LARGEST: u64 = 8 << 20;
 
@@ -72,16 +74,55 @@ pub(crate) fn watch(library: Raw, gles: &Path) {
         return;
     }
     PLACES.get_or_init(|| {
-        let kept = set.map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| GIVEN.get().cloned());
-        Places { ready: gles.parent().map(|p| p.join("ShaderCache")).filter(|p| p.is_dir()), kept, held: AtomicU64::new(UNCOUNTED) }
+        let kept = set.map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| GIVEN.get().cloned()).filter(|_| !raised());
+        Places { ready: gles.parent().map(|p| p.join("ShaderCache")).filter(|p| p.is_dir()), kept, written: AtomicU64::new(UNCOUNTED) }
     });
     static WATCHED: std::sync::Once = std::sync::Once::new();
     // SAFETY: a library this process loaded and never unloads; `ask` has the signature of what it takes the place of.
     WATCHED.call_once(|| unsafe {
-        if let Some(cell) = import(library.cast(), b"kernel32.dll", b"GetProcAddress") {
+        if let Some(cell) = import(library.cast(), b"kernel32.dll", b"GetProcAddress").filter(|_| stays()) {
             replace(cell, ask as Ask as Raw);
         }
     });
+}
+
+/// Has the program or the library this code is in stay loaded as long as the process: ANGLE, which stays too, is led here.
+fn stays() -> bool {
+    unsafe extern "system" {
+        fn GetModuleHandleExW(flags: u32, of: Raw, module: *mut Raw) -> i32;
+    }
+    const PIN: u32 = 1;
+    const FROM_ADDRESS: u32 = 4;
+    let mut module = std::ptr::null_mut();
+    // SAFETY: an address of this very code, and an out value.
+    unsafe { GetModuleHandleExW(PIN | FROM_ADDRESS, ask as Ask as Raw, &mut module) != 0 }
+}
+
+/// Whether this process has more rights than the user's others (« Run as administrator »): a folder they write in is not read then.
+/// (Not so where all have the same, without User Account Control.)
+fn raised() -> bool {
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> Raw;
+        fn CloseHandle(handle: Raw) -> i32;
+    }
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn OpenProcessToken(process: Raw, access: u32, token: *mut Raw) -> i32;
+        fn GetTokenInformation(token: Raw, class: i32, into: *mut i32, size: u32, needed: *mut u32) -> i32;
+    }
+    const QUERY: u32 = 8;
+    const ELEVATION_TYPE: i32 = 18;
+    const FULL: i32 = 2;
+    let (mut token, mut kind, mut needed) = (std::ptr::null_mut(), 0, 0);
+    // SAFETY: this process's own token, asked for one number of four bytes, and closed.
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), QUERY, &mut token) == 0 {
+            return true;
+        }
+        let told = GetTokenInformation(token, ELEVATION_TYPE, &mut kind, 4, &mut needed) != 0;
+        CloseHandle(token);
+        !told || kind == FULL
+    }
 }
 
 /// Where a library holds the address of the function `name` it imports from `from` (in small letters).
@@ -277,34 +318,107 @@ fn whole(stage: &[u8]) -> bool {
     stage.len() > 32 && stage.starts_with(b"DXBC") && stage[24..28] == (stage.len() as u32).to_le_bytes()
 }
 
+/// The stage of a file, when it is the one that was written there.
+fn unsealed(mut file: Vec<u8>) -> Option<Vec<u8>> {
+    let seal = file.split_off(file.len().checked_sub(32)?);
+    (whole(&file) && sha256(&file)?[..] == seal[..]).then_some(file)
+}
+
 impl Places {
     fn find(&self, name: &str) -> Option<Vec<u8>> {
         use std::io::Read;
         [&self.ready, &self.kept].into_iter().flatten().find_map(|folder| {
-            let mut stage = Vec::new();
-            std::fs::File::open(folder.join(name)).ok()?.take(LARGEST).read_to_end(&mut stage).ok()?;
-            whole(&stage).then_some(stage)
+            let mut file = Vec::new();
+            std::fs::File::open(folder.join(name)).ok()?.take(LARGEST + 32).read_to_end(&mut file).ok()?;
+            unsealed(file)
         })
     }
 
-    /// Written beside its place, then put there: nobody reads half of one.
+    /// Written beside its place, then put there: nobody reads half of one, and two that make the same one leave it whole.
     fn keep(&self, name: &str, stage: &[u8]) -> Option<()> {
         let folder = self.kept.as_ref().filter(|_| whole(stage) && (stage.len() as u64) < LARGEST)?;
         std::fs::create_dir_all(folder).ok()?;
-        if self.held.load(Relaxed) == UNCOUNTED {
-            let held = std::fs::read_dir(folder).ok()?.flatten().filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
-            self.held.store(held, Relaxed);
-        }
-        if self.held.fetch_add(stage.len() as u64, Relaxed) + stage.len() as u64 > MOST {
-            self.held.fetch_sub(stage.len() as u64, Relaxed);
-            return None;
+        // (Counted at a process's first stage, and again each time it has written a quarter of the most.)
+        let written = self.written.load(Relaxed);
+        self.written.store(if written > MOST / 4 { 0 } else { written + stage.len() as u64 + 32 }, Relaxed);
+        if written > MOST / 4 {
+            trim(folder, MOST);
         }
         static NUMBER: AtomicU32 = AtomicU32::new(0);
         let beside = folder.join(format!("{name}.{}-{}.partial", std::process::id(), NUMBER.fetch_add(1, Relaxed)));
-        let done = std::fs::write(&beside, stage).and_then(|()| std::fs::rename(&beside, folder.join(name)));
+        let done = std::fs::write(&beside, [stage, &sha256(stage)?].concat()).and_then(|()| std::fs::rename(&beside, folder.join(name)));
         if done.is_err() {
             let _ = std::fs::remove_file(&beside);
         }
         done.ok()
+    }
+}
+
+/// Past `most` bytes of ours in a folder, the oldest go, down to half; and what a process that was ended left half written, a day after.
+/// (The engine keeps its own stages there, under shorter names: they are not ours to take.)
+fn trim(folder: &Path, most: u64) {
+    let hours = |at: std::time::SystemTime| at.elapsed().map_or(0, |e| e.as_secs() / 3600);
+    let mut all: Vec<(std::time::SystemTime, u64, PathBuf)> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|f| {
+            let (name, data) = (f.file_name().into_string().ok()?, f.metadata().ok()?);
+            let ours = data.is_file() && name.len() >= 45 && name.as_bytes()[..40].iter().all(u8::is_ascii_hexdigit) && name[40..].starts_with(".dxbc");
+            let at = data.modified().ok()?;
+            if ours && name.ends_with(".partial") && hours(at) >= 24 {
+                let _ = std::fs::remove_file(f.path());
+            }
+            (ours && name.len() == 45).then(|| (at, data.len(), f.path()))
+        })
+        .collect();
+    let mut held: u64 = all.iter().map(|f| f.1).sum();
+    if held <= most {
+        return;
+    }
+    all.sort();
+    for (_, size, file) in all {
+        if held <= most / 2 {
+            break;
+        }
+        if std::fs::remove_file(file).is_ok() {
+            held -= size;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_oldest_go_past_the_most() {
+        let folder = std::env::temp_dir().join(format!("graphic-angle-trim-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let day = std::time::Duration::from_secs(86_400);
+        let put = |name: &str, size: usize, days: u32| {
+            std::fs::write(folder.join(name), vec![0; size]).unwrap();
+            std::fs::File::options().write(true).open(folder.join(name)).unwrap().set_modified(std::time::SystemTime::now() - day * days).unwrap();
+        };
+        let stage = |n: u32| format!("{n:040x}.dxbc");
+        (0..10).for_each(|n| put(&stage(n), 100, n));
+        // The engine's, somebody's, one half written of today, one of the day before yesterday.
+        let (engine, other, now, old) = ("0123456789abcdef.dxbc", "notes.txt", stage(50) + ".7-0.partial", stage(51) + ".7-0.partial");
+        put(engine, 5000, 400);
+        put(other, 5000, 400);
+        put(&now, 100, 0);
+        put(&old, 100, 2);
+        let left = || (0..10).filter(|n| folder.join(stage(*n)).exists()).collect::<Vec<_>>();
+        trim(&folder, 1000);
+        assert_eq!(left(), (0..10).collect::<Vec<_>>());
+        trim(&folder, 900);
+        assert_eq!(left(), [0, 1, 2, 3]);
+        assert!(folder.join(engine).exists() && folder.join(other).exists() && folder.join(now).exists() && !folder.join(old).exists());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn this_code_stays_loaded() {
+        assert!(stays());
     }
 }

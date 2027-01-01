@@ -106,13 +106,28 @@ fn a_stage_is_compiled_once() {
     assert!(made.len() as u32 == compiled && made.iter().all(|f| f.extension().is_some_and(|e| e == "dxbc")), "{made:?}");
     assert_eq!(run(&with, Some(&kept), None), (0, all));
 
-    // One cut short, one that is another thing: made again, and put right.
-    let whole = std::fs::read(&made[0]).unwrap();
-    std::fs::write(&made[0], &whole[..whole.len() - 1]).unwrap();
-    std::fs::write(&made[1], b"not a stage").unwrap();
-    assert_eq!(run(&with, Some(&kept), None), (2, all - 2));
-    assert_eq!(std::fs::read(&made[0]).unwrap(), whole);
+    // One cut short, one that is another thing, one with a single bit changed, anywhere: made again, and put right.
+    for stage in &made {
+        let whole = std::fs::read(stage).unwrap();
+        let changed = |at: usize| {
+            let mut bytes = whole.clone();
+            bytes[at] ^= 1;
+            bytes
+        };
+        let middle = whole.len() / 2;
+        for damaged in [whole[..whole.len() - 1].to_vec(), b"not a stage".to_vec(), Vec::new(), changed(5), changed(middle), changed(whole.len() - 1)] {
+            std::fs::write(stage, damaged).unwrap();
+            assert_eq!(run(&with, Some(&kept), None), (1, all - 1));
+            assert_eq!(std::fs::read(stage).unwrap(), whole);
+        }
+    }
     assert_eq!(run(&with, Some(&kept), None), (0, all));
+
+    // Several at once in a folder that is empty: each draws right, and what they leave is whole.
+    let crowd = top.join("crowd");
+    std::thread::scope(|s| (0..6).for_each(|_| drop(s.spawn(|| run(&with, Some(&crowd), None)))));
+    assert!(files(&crowd).len() == made.len() && files(&crowd).iter().all(|f| f.extension().is_some_and(|e| e == "dxbc")));
+    assert_eq!(run(&with, Some(&crowd), None), (0, all));
 
     // Kept where the program says, and nowhere when it says nothing.
     assert_eq!(run(&with, None, Some(&other)), (compiled, read));
