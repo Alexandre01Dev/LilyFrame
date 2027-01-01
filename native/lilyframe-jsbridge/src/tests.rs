@@ -1637,6 +1637,29 @@ fn timers_run_on_the_hosts_clock_and_tree_changes_are_recorded() {
     assert!(changes.contains(r#"{"o":"attr","i":-"#) && changes.contains(r#""n":"data-x","v":"1"}"#), "{changes}");
 }
 
+/// A pump looks for its due timers once (07-window.js, `listDue`), and runs them as if it looked before each: by their time,
+/// those of one time in the order they were set; not one cleared meanwhile; one set by a timer at the next pump.
+#[test]
+fn due_timers_run_by_their_time_then_in_the_order_they_were_set() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval("var ran = []; const say = (what, ms, more) => setTimeout(() => { ran.push(what); if (more) more(); }, ms);
+            say('c', 30); say('a', 10); say('c2', 30); say('b', 20, () => { clearTimeout(gone); say('late', 0); });
+            say('a2', 10); const gone = say('gone', 25); say('d', 35); say('b2', 20); say('far', 5000);
+            let turns = 0; const beat = setInterval(() => { ran.push('beat'); if (++turns === 2) clearInterval(beat); }, 15);");
+    w.call("__lily_pump", "40");
+    assert_eq!(w.eval("ran.join()"), "a,a2,beat,b,b2,c,c2,d");
+    w.call("__lily_pump", "41");
+    assert_eq!(w.eval("ran.join()"), "a,a2,beat,b,b2,c,c2,d,late");
+    w.call("__lily_pump", "60");
+    assert_eq!(w.eval("ran.join()"), "a,a2,beat,b,b2,c,c2,d,late,beat");
+    // As many as a page may set at once, the furthest first.
+    w.eval("ran = []; for (let i = 0; i < 300; i++) say(i, 300 - i);");
+    w.call("__lily_pump", "400");
+    assert_eq!(w.eval("ran.length + ' ' + ran.every((v, i) => v === 299 - i)"), "300 true");
+}
+
 /// H1 (the security audit of 2026-11-25): a timer's delay is HTML's `long`, as Edge 158 takes it (probed headless:
 /// "1e300 inf -inf nan -1 max 2^53 2^31 3e9 at once, 2^32+5 at 5 ms, '7' at 7, 2^31-1 and 5e9 later, 1n a TypeError,
 /// an interval of 1e300 one of 0, AbortSignal.timeout(2^32-1) waiting"). NaN, the infinities and a negative delay are
