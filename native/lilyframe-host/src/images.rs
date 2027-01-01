@@ -711,6 +711,12 @@ pub struct ImageStore {
     pub frames_given: bool,
     /// The pictures asked for ahead by the page's scripts and not come yet (`want`).
     wanted: VecDeque<String>,
+    /// Where photographs are opened for the card to read (None: in this process's memory, then copied to the card).
+    pub boards: Option<std::sync::Arc<dyn Boards>>,
+    /// Those a texture shows, and its name.
+    shown_boards: Vec<(u32, Box<dyn Board>)>,
+    /// How many textures were made on one.
+    pub on_boards: u64,
     /// The large gradients asked for are made at once, by all the cores (`gradients_at_once`); how long a pixel of them takes so, in
     /// nanoseconds, as the last ones did.
     at_once: bool,
@@ -883,6 +889,56 @@ struct Decoded {
     rgba: Vec<u8>,
     /// An animated image's frames at that size (`rgba` the first), None for a still one.
     motion: Option<Motion>,
+    /// Its pixels, in the card's own memory (`Boards`): `rgba` is empty then.
+    board: Option<Box<dyn Board>>,
+}
+
+/// A photograph opened on a board of its size; None for one the photographs' reader does not take, or without a board.
+fn on_a_board(bytes: &[u8], boards: &dyn Boards) -> Option<Decoded> {
+    #[cfg(target_os = "macos")]
+    {
+        let (width, height) = crate::decode::jpeg::takes(bytes).filter(|&(w, h)| crate::decode::allowed(w, h))?;
+        let mut board = boards.take(width, height).filter(|b| b.size() == (width, height))?;
+        let read = board.write(&mut |rows, row| crate::decode::jpeg::read_rows(bytes, (width, height), rows, row));
+        read.then(|| Decoded { natural: (width, height), width, height, rgba: Vec::new(), motion: None, board: Some(board) })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (bytes, boards);
+        None
+    }
+}
+
+/// A board's pixels copied out of it, in the order an upload wants them.
+fn off_the_board(board: &mut dyn Board) -> Vec<u8> {
+    let (w, h) = (board.size().0 as usize, board.size().1 as usize);
+    let mut rgba = Vec::with_capacity(w * h * 4);
+    board.write(&mut |rows, row| {
+        for line in rows.chunks(row).take(h) {
+            rgba.extend(line[..w * 4].as_chunks::<4>().0.iter().flat_map(|&[b, g, r, a]| [r, g, b, a]));
+        }
+        true
+    });
+    rgba.resize(w * h * 4, 0);
+    rgba
+}
+
+/// Memory of the host's that its graphics card draws from as it is, for a photograph to be opened straight into: no copy of it is
+/// made (`ImageStore::boards`; FrogLight's are IOSurfaces).
+pub trait Boards: Send + Sync {
+    /// One of this size, nobody else's until it is dropped; None when there is none to be had.
+    fn take(&self, width: u32, height: u32) -> Option<Box<dyn Board>>;
+    /// The texture that shows one, made on the thread that draws; 0 for none.
+    fn texture(&self, board: &dyn Board) -> u32;
+}
+
+pub trait Board: Send {
+    fn size(&self) -> (u32, u32);
+    /// What names its memory to `Boards::texture`.
+    fn handle(&self) -> u64;
+    /// Its rows, the first the picture's highest, and how many bytes after it the next begins: blue, green, red, alpha. Whether
+    /// `write` wrote them.
+    fn write(&mut self, write: &mut dyn FnMut(&mut [u8], usize) -> bool) -> bool;
 }
 
 /// The most pixels the textures of a page's raster images may hold together (256 MB of RGBA): past it, those off screen
@@ -1100,6 +1156,9 @@ impl ImageStore {
             ahead: false,
             frames_given: false,
             wanted: VecDeque::new(),
+            boards: None,
+            shown_boards: Vec::new(),
+            on_boards: 0,
             at_once: false,
             pixel_takes: 3.0,
             waited_for: false,
@@ -1882,6 +1941,7 @@ impl ImageStore {
         // was read and drawn. Asked on the worker, so the paint's thread still asks the file system nothing.
         let site = self.site.clone();
         let in_file = as_in_file(address).1;
+        let boards = self.boards.clone();
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         DECODING_PIXELS.fetch_add(pixels, Ordering::SeqCst);
         let worker = std::thread::Builder::new().name("lilyframe-image".into()).spawn(move || {
@@ -1921,13 +1981,15 @@ impl ImageStore {
                 };
                 Motion::kept(crate::decode::as_shown((kw, kh, kept), orientation).2, first.replace(false), stays)
             };
-            let decoded = bytes.and_then(|bytes| crate::decode::decode_frames_to(&bytes, &keep)).and_then(|mut a| {
+            // (A photograph shown as it is: opened where the card reads it.)
+            let on_board = bytes.as_ref().filter(|_| shrunk.is_none() && orientation == 1).zip(boards).and_then(|(bytes, boards)| on_a_board(bytes, &*boards));
+            let decoded = on_board.or_else(|| bytes.and_then(|bytes| crate::decode::decode_frames_to(&bytes, &keep)).and_then(|mut a| {
                 let natural = turned((a.width, a.height));
                 let (width, height) = turned(size_kept(a.width, a.height));
                 (a.width, a.height) = (width, height);
                 let (rgba, motion) = if a.is_animated() { (a.frames.first()?.to_vec(), Some(Motion::new(a))) } else { (a.frames.pop()?.take(), None) };
-                Some(Decoded { natural, width, height, rgba, motion })
-            });
+                Some(Decoded { natural, width, height, rgba, motion, board: None })
+            }));
             let _ = send.send(decoded);
             drop(_place);
             *ENDED.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
@@ -2255,7 +2317,7 @@ impl ImageStore {
         }
         self.asked.remove(&cache_key);
         // (Its pixels as the worker kept them; and its natural size as the codec gave it, an icon's being its first image's.)
-        let (tw, th, mut rgba) = (decoded.width, decoded.height, decoded.rgba);
+        let (tw, th, mut rgba, mut board) = (decoded.width, decoded.height, decoded.rgba, decoded.board);
         let (width, height) = decoded.natural;
         // An animated one: its frames kept for its loops (within the page's `PAGE_ANIMATION_PIXELS`), started when
         // first shown, the frame of this moment uploaded.
@@ -2306,10 +2368,15 @@ impl ImageStore {
             self.asked.remove(&cache_key);
             return None;
         }
+        // (Its corners cut in its pixels, or a card that shows none of it: copied out of it.)
+        let shown = board.as_deref().filter(|_| rounded.is_none()).and_then(|b| Some(self.boards.as_ref()?.texture(b)).filter(|&t| t != 0));
+        if shown.is_none() && let Some(mut b) = board.take() {
+            rgba = off_the_board(&mut *b);
+        }
         if let Some((bw, bh, r)) = rounded {
             crate::paint::round_corners(&mut rgba, tw as usize, th as usize, bw, bh, r);
         }
-        let texture = upload(&upload_key, tw, th, &rgba);
+        let texture = shown.unwrap_or_else(|| upload(&upload_key, tw, th, &rgba));
         trace_image!("uploaded", cache_key, "{}: uploaded at {tw}x{th}, texture {texture}", traced(key));
         if texture == 0 {
             // A failed upload is not a cache hit. Give the host a frame to reclaim memory,
@@ -2327,8 +2394,15 @@ impl ImageStore {
             self.showing.insert(cache_key.clone(), (index, (tw, th)));
         }
         let t = ImageTexture { texture, width, height };
-        self.count_upload(texture, rgba.len());
-        crate::decode::done_with(rgba);
+        self.count_upload(texture, pixels as usize * 4);
+        match board {
+            Some(board) => {
+                self.shown_boards.push((texture, board));
+                // (Nothing was written by the host's own upload: the card is given another picture all the same.)
+                self.on_boards += 1;
+            }
+            None => crate::decode::done_with(rgba),
+        }
         self.raster_texture_pixels += pixels;
         let drawn = self.drawn_now();
         self.variants.entry(key.to_owned()).or_default().push(Variant { key: cache_key.clone(), pixels, used: self.clock, frame: drawn, texture });
@@ -2731,6 +2805,14 @@ impl ImageStore {
         }
         self.wanted = still;
         out
+    }
+
+    /// The boards no texture of the store shows any more: the host's to keep until its card has drawn the frames that did.
+    pub fn boards_left(&mut self) -> Vec<Box<dyn Board>> {
+        let made = &self.made;
+        let (shown, left): (Vec<_>, Vec<_>) = std::mem::take(&mut self.shown_boards).into_iter().partition(|(texture, _)| made.contains_key(texture));
+        self.shown_boards = shown;
+        left.into_iter().map(|(_, board)| board).collect()
     }
 
     /// How many raster images are being decoded, or decoded and not drawn yet.

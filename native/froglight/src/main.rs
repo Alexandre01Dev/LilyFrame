@@ -117,6 +117,8 @@ mod view_out;
 #[cfg(target_os = "macos")]
 mod give_frames;
 #[cfg(target_os = "macos")]
+mod boards;
+#[cfg(target_os = "macos")]
 mod view_surface;
 #[cfg(target_os = "macos")]
 mod canvas_surfaces;
@@ -4134,6 +4136,13 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let mut host = host::EngineHost::new(e, window, scale, ImageStore::new(std::mem::take(&mut opened.images)));
     host.images.displayed = args.images_displayed;
     host.images.frames_given = giving;
+    #[cfg(target_os = "macos")]
+    let mut resting = boards::Resting::default();
+    #[cfg(target_os = "macos")]
+    if giving && std::env::var_os("FROGLIGHT_FILM_COPIES").is_none() {
+        // (To be measured beside the other way, each photograph copied to the card.)
+        host.images.boards = boards::of(e, window);
+    }
     // (A window of its own too where the engine writes over a texture: what was drawn from it before keeps its pixels.)
     host.draws_late = args.view_out.is_some() || cfg!(windows);
     host.reuses_textures = host.draws_late;
@@ -6880,6 +6889,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         // The pictures its scripts ask for ahead (`img.decode()`): decoded by the store that draws them, the scripts told when they
         // are there.
         view.settles_pictures = true;
+        // (To be measured beside the other way: FROGLIGHT_FILM_TEXT=still.)
+        if giving && view.film.is_none() && std::env::var_os("FROGLIGHT_FILM_TEXT").is_none_or(|v| v != "still") {
+            view.film = Some(Instant::now());
+        }
         for (name, address) in view.take_wanted_pictures() {
             host.images.want(address.clone());
             wanted_names.push((address, name));
@@ -7232,7 +7245,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         // at-rest release of its spares (a second without a frame) never came. Its textures are made anew for new
         // pixels, or counted when one is written over (`EngineHost::rewrites`), so the same list over the same textures is
         // the same picture. What is captured, benched or tested still draws every frame.
-        let picture = picture_key(&list, fb_w, fb_h, draw_scale) ^ host.rewrites.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let picture = picture_key(&list, fb_w, fb_h, draw_scale) ^ host.rewrites.wrapping_add(host.images.on_boards).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         // Hidden: laid out for its scripts, not drawn (but for a change --watch brought up, until it is reported).
         if (hidden_window || unseen) && hot.is_none() {
             #[cfg(any(target_os = "macos", windows))]
@@ -7507,6 +7520,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             host.frame_sent();
             // (The pictures of the frames before: a film shows each once, or for a few frames in a row.)
             host.release_undrawn_rasters(u64::MAX);
+            let left = host.images.boards_left();
+            resting.frame_sent(e, g.given, left);
             unsafe { (e.engine_bind_window_framebuffer)(window) };
             film[2] += ms_since(draw_started, Instant::now());
         }
