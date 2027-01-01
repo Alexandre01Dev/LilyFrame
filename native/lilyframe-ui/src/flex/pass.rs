@@ -61,8 +61,13 @@ const CONTENT: u8 = 1 << 2;
 const KNOWN_HEIGHT: u8 = 1 << 3;
 /// [`MEASURED`] among an intrinsic size's flags.
 const MEASURED_SIZE: u8 = 1 << 7;
+/// In an intrinsic size's flags: an orthogonal box below took its inline size from the room it falls back on (`Workspace::room`),
+/// which the key does not hold. Such sizes are let go of when that room changes (`Workspace::room_changed`).
+const ROOMED_SIZE: u8 = 1 << 6;
 /// In a key's `present`, after its sizes' bits (seven at most): what its box's percentages are of is beside the last of them (`beside`).
 const BASED: u8 = 1 << 7;
+/// An intrinsic size's `present` that no key has.
+const NO_KEY: u8 = u8::MAX;
 /// The `known_height` of a content size measured with the box's own height indefinite for its children's percentages,
 /// whatever its style says (NaN: no inner height; its own key).
 const OWN_HEIGHT_INDEFINITE: Option<f64> = Some(f64::NAN);
@@ -1029,6 +1034,8 @@ pub(crate) struct Workspace {
     /// each time the room changes: a cached layout that read another room is not taken up (`LayoutEntry::room`).
     room: [u64; 2],
     room_stamp: u32,
+    /// Whether an intrinsic size kept read it (`ROOMED_SIZE`).
+    roomed_sizes: bool,
     /// The last stamp given to a layout of a container nesting multi-column ones (`Pass::band_stamp`).
     band_stamps: u32,
     /// What the last compaction moved where (`compact`), and what it worked in.
@@ -1539,6 +1546,20 @@ impl Workspace {
     }
 
     /// What layout entry `entry`, with [`HELD`] in its key, holds besides.
+    /// Orthogonal boxes fall back on another room from now on: the layouts that read the one before are told by their stamp, and the
+    /// sizes that did are of no key any more.
+    fn room_changed(&mut self, room: [u64; 2]) {
+        (self.room, self.room_stamp) = (room, self.room_stamp.wrapping_add(1).max(1));
+        if std::mem::take(&mut self.roomed_sizes) {
+            for at in 0..self.intrinsic_entries.len() {
+                let entry = &mut self.intrinsic_entries[at];
+                if entry.flags & ROOMED_SIZE != 0 {
+                    entry.present = NO_KEY;
+                }
+            }
+        }
+    }
+
     fn held_layout(&self, entry: u32) -> Option<&HeldLayout> {
         self.held_layouts.binary_search_by_key(&entry, |held| held.entry).ok().map(|at| &self.held_layouts[at])
     }
@@ -1582,6 +1603,7 @@ impl Workspace {
             viewport: (available.width, available.height),
             icb: (available.width, available.height),
             fallbacks: 0,
+            sized_from: 0,
             annotated_run: false,
             cloned_run: false,
             split_run: false,
@@ -1804,10 +1826,10 @@ fn key<const N: usize>(values: [Option<f64>; N]) -> ([u64; N], u8) {
     (bits, present)
 }
 
-/// A size's bits in a key and, beside them, another's: each in its half. (Two lengths of less than 20 bits never meet, and others one
-/// time in 2^64.)
+/// A size's bits in a key and, in the same, another's. (The first are mixed, so that two sizes that change places make another key; any
+/// two others meet one time in 2^64.)
 fn beside(bits: u64, other: Option<f64>) -> u64 {
-    bits.rotate_left(32) ^ other.map_or(u64::MAX, |other| if other == 0.0 { 0 } else { other.to_bits() })
+    bits.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(32) ^ other.map_or(u64::MAX, |other| if other == 0.0 { 0 } else { other.to_bits() })
 }
 
 /// A size-contained axis's content size (CSS Contain 2 §3.2): its `contain-intrinsic-size` there, else 0; `None` for
@@ -1979,7 +2001,7 @@ pub(crate) fn test_twice() -> bool {
 #[cfg(test)]
 thread_local! {
     pub(crate) static TWICE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// How many layouts were found, and not taken from those kept.
+    /// How many sizes of contents and layouts were found, and not taken from those kept.
     pub(crate) static FOUND: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -2031,6 +2053,8 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     icb: (Option<f64>, Option<f64>),
     /// How many layouts so far read the fallback room (an orthogonal box's, or a cached one's that did).
     fallbacks: u32,
+    /// `fallbacks` when the intrinsic size being found was begun: another since, and it read that room.
+    sized_from: u32,
     /// The run just prepared holds annotations, ruby columns' or emphasis marks (`inline_run`).
     annotated_run: bool,
     /// Whether an inline box of the run last prepared has its edges on each of its lines.
@@ -3588,6 +3612,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         (bits, present)
     }
 
+    /// The key of an intrinsic size of `node`, with what its percentages are of when that is no size of the key (`based`).
+    fn with_basis(&self, node: u32, (mut bits, mut present): ([u64; 2], u8)) -> ([u64; 2], u8) {
+        if let Some(basis) = self.based(node, &self.style(node)) {
+            bits[1] = beside(bits[1], basis);
+            present |= BASED;
+        }
+        (bits, present)
+    }
+
     /// What the margins and the padding in percent of `node` are of when it is the orthogonal box being laid out or measured
     /// (`Pass::basis`), a size that is none of a key's; None for any other box, and for one without such percentages.
     fn based(&self, node: u32, style: &Style) -> Option<Option<f64>> {
@@ -3952,8 +3985,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let bits = |size: Option<f64>| size.map_or(u64::MAX, f64::to_bits);
                 let room = [bits(self.icb.0), bits(self.icb.1)];
                 if self.ws.room != room || self.ws.room_stamp == 0 {
-                    self.ws.room = room;
-                    self.ws.room_stamp = self.ws.room_stamp.wrapping_add(1).max(1);
+                    self.ws.room_changed(room);
                 }
             }
             let tentative = nests && !banded;
@@ -5254,6 +5286,21 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         cb_width: Option<f64>,
         cb_height: Option<f64>,
     ) -> Result<f64, PassError> {
+        let outer = std::mem::replace(&mut self.sized_from, self.fallbacks);
+        let size = self.find_intrinsic(node, depth, row, minimum, cb_width, cb_height);
+        self.sized_from = outer;
+        size
+    }
+
+    fn find_intrinsic(
+        &mut self,
+        node: u32,
+        depth: usize,
+        row: bool,
+        minimum: bool,
+        cb_width: Option<f64>,
+        cb_height: Option<f64>,
+    ) -> Result<f64, PassError> {
         if depth > MAX_FLEX_DEPTH {
             return Err(self.fail(node, FlexError::DepthLimit));
         }
@@ -5285,12 +5332,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 // `block_node.cc` (`BlockNode::ComputeMinMaxSizes` lays an orthogonal root out only when asked in its
                 // container's writing mode), `flex_layout_algorithm.cc` (`ConstructAndAppendFlexItems` asks an item
                 // whose main axis is its inline axis in its own).
-                let room = if row {
-                    cb_height.or_else(|| self.fallback_room(node, inner))
-                } else {
-                    cb_height
-                };
-                self.intrinsic(node, depth, !row, minimum, room, cb_width)
+                let room = if row { cb_height.or_else(|| self.fallback_room(node, inner)) } else { cb_height };
+                let size = self.intrinsic(node, depth, !row, minimum, room, cb_width);
+                self.fallbacks = self.fallbacks.wrapping_add(u32::from(row && cb_height.is_none()));
+                size
             } else {
                 self.intrinsic(node, depth, row, minimum, cb_width, cb_height)
             };
@@ -5299,7 +5344,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             return result;
         }
         let cb_height = self.cell_height_for(node).or(cb_height);
-        let (bits, present) = intrinsic_key(&self.style(node), row, true, cb_width, cb_height);
+        let key = intrinsic_key(&self.style(node), row, true, cb_width, cb_height);
+        let (bits, present) = self.with_basis(node, key);
         let flags = u8::from(row) | (u8::from(minimum) << 1);
         if let Some(value) = self.lookup_intrinsic(node, flags, bits, present) {
             return Ok(value);
@@ -5498,14 +5544,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut entry = self.heads(node).intrinsic;
         while entry != NONE {
             let candidate = &self.ws.intrinsic_entries[entry as usize];
-            let measured = candidate.flags & MEASURED_SIZE != 0;
-            if candidate.flags & !MEASURED_SIZE == flags
+            let (measured, roomed) = (candidate.flags & MEASURED_SIZE != 0, candidate.flags & ROOMED_SIZE != 0);
+            if candidate.flags & !(MEASURED_SIZE | ROOMED_SIZE) == flags
                 && candidate.present == present
                 && candidate.key == bits
                 && (!measured || self.measuring_blocks.0)
             {
                 let value = candidate.value;
                 self.measuring_blocks.1 |= measured;
+                self.fallbacks = self.fallbacks.wrapping_add(u32::from(roomed));
                 return Some(value);
             }
             entry = candidate.next;
@@ -5524,6 +5571,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if self.subgridded(node) {
             return Ok(());
         }
+        #[cfg(test)]
+        FOUND.set(FOUND.get() + 1);
+        self.ws.roomed_sizes |= self.fallbacks != self.sized_from;
         let next = self.heads(node).intrinsic;
         let index = self.ws.intrinsic_entries.len();
         if index >= NONE as usize {
@@ -5532,7 +5582,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         self.ws.intrinsic_entries.push(IntrinsicEntry {
             key: bits,
             present,
-            flags: if self.measuring_blocks.1 { flags | MEASURED_SIZE } else { flags },
+            flags: flags
+                | if self.measuring_blocks.1 { MEASURED_SIZE } else { 0 }
+                | if self.fallbacks != self.sized_from { ROOMED_SIZE } else { 0 },
             value,
             next,
         })?;
@@ -5560,8 +5612,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if !self.uniform && self.frame_of(node) != self.frame && self.own_style(node).display != Display::Table {
             return self.intrinsic_content_across(node, depth, row, minimum, (cb_width, cb_height), known_height);
         }
-        let content =
-            self.intrinsic_content_of(node, depth, row, minimum, cb_width, cb_height, known_height)?;
+        let outer = std::mem::replace(&mut self.sized_from, self.fallbacks);
+        let content = self.intrinsic_content_of(node, depth, row, minimum, cb_width, cb_height, known_height);
+        self.sized_from = outer;
+        let content = content?;
         let Some(multicol) = self.multicol_of(node).filter(|_| row) else { return Ok(content) };
         let style = self.style(node);
         // (A `contain-intrinsic-width` is the columns' and their gaps', WPT css-sizing `contain-intrinsic-size-031`.)
@@ -5589,7 +5643,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let result = if swap {
             self.basis = Some((node, cb_width));
             let room = if row { cb_height.or_else(|| self.fallback_room(node, inner)) } else { cb_height };
-            self.intrinsic_content(node, depth, !row, minimum, room, cb_width, None)
+            let size = self.intrinsic_content(node, depth, !row, minimum, room, cb_width, None);
+            self.fallbacks = self.fallbacks.wrapping_add(u32::from(row && cb_height.is_none()));
+            size
         } else {
             self.intrinsic_content(node, depth, row, minimum, cb_width, cb_height, known_height)
         };
@@ -5693,9 +5749,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut flags = CONTENT | u8::from(row) | (u8::from(minimum) << 1);
         if let Some(known) = known_height {
             bits[1] = if known == 0.0 { 0 } else { known.to_bits() };
+            // (Its containing block's beside it, which its `stretch` and its percentages read all the same.)
+            if percent_of_height(&style) || reads_room(&style, false) {
+                bits[1] = beside(bits[1], cb_height);
+            }
             present |= 2;
             flags |= KNOWN_HEIGHT;
         }
+        let (bits, present) = self.with_basis(node, (bits, present));
         if let Some(value) = self.lookup_intrinsic(node, flags, bits, present) {
             return Ok(value);
         }
@@ -11570,7 +11631,7 @@ fn percent_of_width(style: &Style) -> bool {
 }
 
 /// The intrinsic caches' key: the containing block's sizes a box's contribution (or, without `contribution`, its
-/// content size) reads. Its percentages read them; in the block axis, a box without a fixed width also reads the
+/// content size) reads. Its percentages and its `stretch` sizes read them; in the block axis, a box without a fixed width also reads the
 /// width (its content is laid out in the inline space it has), unless a fixed height is the contribution.
 fn intrinsic_key(
     style: &Style,
@@ -11585,8 +11646,8 @@ fn intrinsic_key(
     let width = percent_of_width(style)
         || (!row && !fixed(style.width) && !(contribution && fixed(style.height)));
     key([
-        cb_width.filter(|_| width),
-        cb_height.filter(|_| percent_of_height(style)),
+        cb_width.filter(|_| width || reads_room(style, true)),
+        cb_height.filter(|_| percent_of_height(style) || reads_room(style, false)),
     ])
 }
 

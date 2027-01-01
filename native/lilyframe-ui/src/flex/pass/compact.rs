@@ -589,7 +589,7 @@ impl Workspace {
             balance_costs: _, balance_breaks: _, balance_sums: _, runs_left: _, compaction: _, band_nodes: _, band_outers: _,
             // By node, or counts and stamps; and the tables of an era that ended, by its own numbers.
             computed: _, computed_stamp: _, annotated: _, era: _, baseline: _, pass: _, anchor_layouts: _, anchor_sorted: _,
-            committed: _, committed_era: _, patches: _, telling: _, room: _, room_stamp: _, band_stamps: _, live_nodes: _, content_walks: _, table_steps: _, laid_out: _,
+            committed: _, committed_era: _, patches: _, telling: _, room: _, room_stamp: _, roomed_sizes: _, band_stamps: _, live_nodes: _, content_walks: _, table_steps: _, laid_out: _,
         } = self;
         macro_rules! empty {
             ($($list:ident)*) => { $(assert!($list.is_empty(), concat!(stringify!($list), " is kept from one layout to the next"));)* };
