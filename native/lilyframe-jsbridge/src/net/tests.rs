@@ -36,6 +36,9 @@ struct HostLog {
     /// What the page's answer, then its `<meta name=referrer>`, let be said of it.
     answers_policy: String,
     page_policy: String,
+    /// The page's session listens to its requests, and what it answers a WebSocket about to open.
+    filtered: bool,
+    sockets: String,
 }
 
 unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, op_length: usize, arg: *const c_char, arg_length: usize) -> c_int {
@@ -61,8 +64,14 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         "fetch" => {
             let url = crate::json::Json::parse(&arg).ok().and_then(|j| j.get("url").and_then(|u| u.str().map(str::to_owned))).unwrap_or_default();
             log.fetched.push(url.clone());
+            if arg.contains(r#""socket":true"#) {
+                let said = log.sockets.clone();
+                unsafe { lfjs_result(js, said.as_ptr().cast(), said.len()) };
+                return 0;
+            }
             (url == "file:///site/data.json").then(|| r#"{"status":200,"statusText":"OK","headers":{"content-type":"application/json"},"body":"{\"local\":true}"}"#.to_string())
         }
+        "page.filtered" => Some(if log.filtered { "1" } else { "0" }.into()),
         "page.policy" => {
             log.page_policy = arg;
             None
@@ -96,6 +105,11 @@ impl Page {
     }
 
     fn web_with(href: &str, more: &str) -> Page {
+        Page::said(href, &format!(",\"network\":true{more}"))
+    }
+
+    /// A page of an Electron app's window, what its host says of it in `said`.
+    fn said(href: &str, said: &str) -> Page {
         let caps = r#"{"net":{"allow":["*"],"localNetwork":true}}"#;
         let log = Box::new(Mutex::new(HostLog::default()));
         let js = unsafe { lfjs_new(Some(host), (&*log) as *const Mutex<HostLog> as *mut c_void, 128 << 20, 1 << 20, LFJS_DOM) };
@@ -103,7 +117,7 @@ impl Page {
         unsafe { lfjs_set_budget(js, 5000) };
         assert_eq!(unsafe { lfjs_set_capabilities(js, caps.as_ptr().cast(), caps.len()) }, 0);
         let p = Page { js, log, started: Instant::now() };
-        p.call("__lily_load", &format!("{{\"href\":{},\"network\":true{more},\"document\":{EMPTY_DOCUMENT}}}", crate::json::quote(href)));
+        p.call("__lily_load", &format!("{{\"href\":{}{said},\"document\":{EMPTY_DOCUMENT}}}", crate::json::quote(href)));
         p.call("__lily_run", "");
         p
     }
@@ -396,6 +410,13 @@ fn websocket(mut s: TcpStream, req: &HttpRequest) -> std::io::Result<()> {
         && req.header("origin") != Some(want.as_str())
     {
         respond(&mut s, "403 Forbidden", &[], format!("origin {:?}", req.header("origin")).as_bytes());
+        return Ok(());
+    }
+    // ?app=X: the same of the header an app's listener adds.
+    if let Some(want) = req.query("app")
+        && req.header("x-app") != Some(want.as_str())
+    {
+        respond(&mut s, "403 Forbidden", &[], b"no x-app");
         return Ok(());
     }
     let key = req.header("sec-websocket-key").unwrap_or("");
@@ -889,6 +910,74 @@ fn security_a_page_from_the_web_reads_of_another_origin_what_it_lets_it() {
     assert_eq!(p.log.lock().unwrap().fetched.len(), 4);
     assert!(cors_seen(&s).is_empty());
     p.assert_no_leak();
+}
+
+/// A page of an application's own scheme is held to CORS as one of the web is, its origin the host's word; a page on the disk is not, as in
+/// Electron. With its cookies, or opaque, a request is the host's to make.
+#[test]
+fn security_a_page_of_an_own_scheme_reads_of_another_origin_what_it_lets_it() {
+    let s = server();
+    let at = |query: &str| format!("http://127.0.0.1:{}/cors?{query}", s.port);
+    let get = |p: &Page, url: &str, init: &str| {
+        p.run(&format!("try {{ const r = await fetch('{url}', {init}); return [r.type, await r.text(), r.headers.get('x-secret')]; }} catch (e) {{ return e.name + ': ' + e.message; }}"))
+    };
+    const REFUSED: &str = r#""TypeError: Failed to fetch""#;
+    let own = |origin: &str| Page::said("app-x://host/index.html", &format!(r#","standardSchemes":["app-x"],"corsOrigin":"{origin}""#));
+    let p = own("app-x://host");
+    assert_eq!(get(&p, &at("x=1"), "{}"), REFUSED);
+    assert!(p.log.lock().unwrap().console.join("").contains("from origin 'app-x://host' has been blocked by CORS policy"), "{:?}", p.log.lock().unwrap().console);
+    assert_eq!(get(&p, &at("allow=null"), "{}"), REFUSED);
+    assert_eq!(get(&p, &at("allow=*"), "{}"), r#"["cors","secret",null]"#);
+    assert_eq!(get(&p, &at("allow=app-x://host"), "{}"), r#"["cors","secret",null]"#);
+    assert_eq!(get(&p, &at("allow=*"), "{ headers: { 'X-A': '1' } }"), REFUSED);
+    assert_eq!(cors_seen(&s), ["GET app-x://host - - -", "GET app-x://host - - -", "GET app-x://host - - -", "GET app-x://host - - -", "OPTIONS app-x://host GET x-a -"]);
+    // A WebSocket says where it is from.
+    let open = |p: &Page, query: &str| p.run(&format!("return await new Promise((d) => {{ const w = new WebSocket('ws://127.0.0.1:{}/ws?{query}'); w.onopen = () => d('open'); w.onerror = () => d('error'); }});", s.port));
+    assert_eq!(open(&p, "origin=app-x%3A%2F%2Fhost"), r#""open""#);
+    // (Its cookies, an opaque answer, a picture.)
+    for init in ["{ credentials: 'include' }", "{ mode: 'no-cors' }", "{ keepalive: true }"] {
+        get(&p, &at("allow=*"), init);
+    }
+    assert_eq!(p.log.lock().unwrap().fetched.len(), 3);
+    assert!(cors_seen(&s).is_empty());
+    // A scheme that is not standard: from nowhere. Said twice, or with web security off: as the host's silence.
+    assert_eq!(get(&own("null"), &at("allow=null"), "{}"), r#"["cors","secret",null]"#);
+    let read = |said: &str, href: &str| get(&Page::said(href, said), &at("x=1"), "{}");
+    assert_eq!(read(r#","corsOrigin":"app-x://host","noWebSecurity":true"#, "app-x://host/"), r#"["cors","secret","s"]"#);
+    assert_eq!(read("", "file:///site/index.html"), r#"["cors","secret","s"]"#);
+    p.assert_no_leak();
+}
+
+/// A page whose session listens to its requests sends none itself, whatever it is: each is the host's. A WebSocket opens once the session
+/// said so, with the headers it adds, and not at all when it cancels it.
+#[test]
+fn security_a_filtered_page_sends_nothing_of_its_own() {
+    let s = server();
+    for (href, said) in [("file:///site/index.html", ""), ("app-x://host/", r#","corsOrigin":"app-x://host""#), ("http://page.test/", r#","network":true"#)] {
+        let p = Page::said(href, said);
+        p.log.lock().unwrap().filtered = true;
+        let url = format!("http://127.0.0.1:{}/cors?allow=*", s.port);
+        p.run(&format!("for (const init of [{{}}, {{ mode: 'no-cors' }}, {{ credentials: 'include' }}, {{ keepalive: true }}, {{ method: 'POST', body: 'a' }}]) await fetch('{url}', init).catch(() => {{}}); return 1;"));
+        p.run(&format!("await new Promise((d) => {{ const x = new XMLHttpRequest(); x.open('GET', '{url}'); x.onloadend = d; x.send(); }}); navigator.sendBeacon('{url}', 'x'); return 1;"));
+        assert!(cors_seen(&s).is_empty(), "{href}");
+        assert_eq!(p.log.lock().unwrap().fetched.len(), 6, "{href}: {:?}", p.log.lock().unwrap().fetched);
+        let open = |answer: &str| {
+            p.log.lock().unwrap().sockets = answer.into();
+            p.run(&format!("return await new Promise((d) => {{ const w = new WebSocket('ws://127.0.0.1:{}/ws?app=7'), e = []; w.onopen = () => {{ e.push('open'); w.close(); }}; w.onerror = () => e.push('error'); w.onclose = () => d([...e, w.readyState]); }});", s.port))
+        };
+        assert_eq!(open(r#"{"status":101,"headers":{"x-app":"7"}}"#), r#"["open",3]"#, "{href}");
+        assert_eq!(open(r#"{"status":101,"headers":{}}"#), r#"["error",3]"#, "{href}: the server is not given what it asks");
+        assert_eq!(open("null"), r#"["error",3]"#, "{href}: cancelled");
+        // Closed before its session answered: it never opens.
+        p.log.lock().unwrap().sockets = r#"{"status":101,"headers":{"x-app":"7"}}"#.into();
+        let closed = p.run(&format!("return await new Promise((d) => {{ const w = new WebSocket('ws://127.0.0.1:{}/ws?app=7'), e = []; w.onopen = () => e.push('open'); w.onclose = () => d([...e, w.readyState]); w.close(); }});", s.port));
+        assert_eq!(closed, "[3]", "{href}");
+        // Its session listens no more: the page's own network again.
+        p.log.lock().unwrap().filtered = false;
+        p.run(&format!("await fetch('{url}').catch(() => {{}}); return 1;"));
+        assert_eq!(cors_seen(&s).len(), 1, "{href}");
+        p.assert_no_leak();
+    }
 }
 
 #[test]

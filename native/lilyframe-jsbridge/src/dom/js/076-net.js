@@ -52,13 +52,16 @@
   // `request`: its mode and credentials. A page from the web's goes there as CORS has it (src/net/cors.rs: checked
   // natively, on the answer) and without credentials only: the bridge's network carries none. One with its cookies, an
   // opaque one, an image's, are its app's main process's, which has its session's cookies and CORS of its own.
+  // Nor does any of a page whose session listens to its requests (webRequest, `protocol.handle('https')`: `page.filtered`): all are its main
+  // process's, which cancels them and changes their headers.
+  const filtered = () => hostCall('page.filtered') === '1';
   function netRoute(url, request = null) {
     // (So is one that outlives its page, and this network with it.)
-    if (networkPage && (request === null || request.mode !== 'cors' || request.credentials === 'include' || request.keepalive)) return false;
+    if (corsPage && (request === null || request.mode !== 'cors' || request.credentials === 'include' || request.keepalive)) return false;
     if (!/^https?:/i.test(url)) return false;
     let origin;
     try { origin = new URL(url).origin; } catch { return false; }
-    return origin !== ownOrigin() && hasCapability('net');
+    return origin !== ownOrigin() && hasCapability('net') && !filtered();
   }
   // A cross-origin http(s) address the host did not serve, 'net' not granted: the error says why.
   function netRefusal(url) {
@@ -67,11 +70,11 @@
     try { origin = new URL(url).origin; } catch { return null; }
     return origin === ownOrigin() ? null : capabilityError('net', `Failed to fetch ${origin}`).message;
   }
-  // What this network is told of where a page from the web asks from, as its script asks: its address, or the one its script
+  // What this network is told of where a page under CORS asks from, as its script asks: its address, or the one its script
   // says instead (`s.referrer`), and by which policy it is said: the request's own, else its page's, which the host knows
   // with what its answer said (`page.says`). src/net/cors.rs judges what goes out.
   function asksFrom(s) {
-    if (!networkPage) return null;
+    if (!corsPage) return null;
     const here = currentURL();
     const from = s.referrer !== undefined && s.referrer !== 'about:client' ? s.referrer : isAbout(here) ? addressOrigin() + '/' : here;
     return { from, policy: hostCall('page.says', s.referrerPolicy || '') || '' };
@@ -154,13 +157,13 @@
           },
           data(ev, chunk) { if (controller) { try { controller.enqueue(chunk); } catch { /* cancelled */ } } },
           end() { finished = true; if (controller) { try { controller.close(); } catch { /* cancelled */ } } },
-          // (A page from the web learns nothing more, as in a browser: whether an address of this machine answers.)
-          error(ev) { fault(new TypeError(networkPage ? 'Failed to fetch' : `Failed to fetch: ${ev.message}`)); },
+          // (A page under CORS learns nothing more, as in a browser: whether an address of this machine answers.)
+          error(ev) { fault(new TypeError(corsPage ? 'Failed to fetch' : `Failed to fetch: ${ev.message}`)); },
         });
       } catch (e) {
         const why = `Failed to fetch: ${netErrorParts(e)[1]}`;
-        if (networkPage) hostCall('console', ['error', why]);
-        reject(new TypeError(networkPage ? 'Failed to fetch' : why));
+        if (corsPage) hostCall('console', ['error', why]);
+        reject(new TypeError(corsPage ? 'Failed to fetch' : why));
         return;
       }
       abortAlgorithms(signal).push(() => {
@@ -281,16 +284,12 @@
       if (new Set(list).size !== list.length) throw fail('SyntaxError', "Failed to construct 'WebSocket': The subprotocols contain duplicates.");
       const where = `${u.protocol}//${u.host}`;
       requireCapability('net', `new WebSocket('${where}')`);
-      let id;
-      try {
-        id = +hostCall('net.ws.open', JSON.stringify({ realm: netRealm(), url: u.href, protocols: list, secure: pageSecure(), origin: ownOrigin() }));
-      } catch (e) {
-        const [name, message] = netErrorParts(e);
-        throw fail(name === 'NetworkError' ? 'SecurityError' : name, `Failed to construct 'WebSocket': ${message}`);
-      }
-      const st = { id, url: u.href, origin: where, readyState: 0, protocol: '', binaryType: 'blob', buffered: 0, failed: false };
-      socketStates.set(this, st);
-      netHandlers.set(id, (ev, payload) => {
+      const st = { id: 0, url: u.href, origin: where, readyState: 0, protocol: '', binaryType: 'blob', buffered: 0, failed: false };
+      const opens = (headers) => {
+        st.id = +hostCall('net.ws.open', JSON.stringify({ realm: netRealm(), url: u.href, protocols: list, secure: pageSecure(), origin: ownOrigin(), headers }));
+        netHandlers.set(st.id, happens);
+      };
+      const happens = (ev, payload) => {
         switch (ev.e) {
           case 'open':
             if (st.readyState !== 0) return;
@@ -313,13 +312,31 @@
             fireEvent(this, new Event('error'));
             return;
           case 'close':
-            netHandlers.delete(id);
+            netHandlers.delete(st.id);
             if (st.closedWhileConnecting && !st.failed) fireEvent(this, new Event('error'));
             st.readyState = 3;
             fireEvent(this, new CloseEventClass('close', { wasClean: !!ev.clean, code: ev.code, reason: ev.reason || '' }));
             return;
         }
-      });
+      };
+      if (filtered()) {
+        // (Its session's listeners first: whether it goes, and with which headers.)
+        const lost = () => { happens({ e: 'error' }); happens({ e: 'close', code: 1006 }); };
+        const asked = (r) => {
+          if (st.readyState !== 0 || !r || r.status !== 101) { lost(); return; }
+          try { opens(Object.entries(r.headers || {})); } catch (e) { hostCall('console', ['error', `WebSocket connection to '${u.href}' failed: ${netErrorParts(e)[1]}`]); lost(); }
+        };
+        const request = { url: u.href, method: 'GET', headers: {}, body: null, socket: true };
+        if (!hostRequestLater(request, asked)) queueTask(() => asked(hostJson('fetch', request)));
+      } else {
+        try {
+          opens([]);
+        } catch (e) {
+          const [name, message] = netErrorParts(e);
+          throw fail(name === 'NetworkError' ? 'SecurityError' : name, `Failed to construct 'WebSocket': ${message}`);
+        }
+      }
+      socketStates.set(this, st);
     }
     get url() { return socketOf(this).url; }
     get readyState() { return socketOf(this).readyState; }

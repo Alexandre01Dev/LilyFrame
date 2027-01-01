@@ -819,6 +819,7 @@ pub fn connect_socket(
     url: &Url,
     protocols: &[String],
     page_origin: Option<&str>,
+    more: &[(String, String)],
     policy: &Policy,
     cancel: &Arc<Cancel>,
     connected: &dyn Fn(Option<std::net::IpAddr>) -> Result<(), NetError>,
@@ -836,7 +837,8 @@ pub fn connect_socket(
         // A request and not `webSocketTaskWithURL:protocols:`, which takes no header: servers check the page's Origin.
         let request = send!(m, fn(P) -> P, unsafe { class(m, c"NSMutableURLRequest") }, c"requestWithURL:", nsurl);
         let protocols = protocols.join(", ");
-        for (name, value) in [("Origin", page_origin), ("Sec-WebSocket-Protocol", (!protocols.is_empty()).then_some(&*protocols))] {
+        let more = more.iter().map(|(name, value)| (&**name, Some(&**value)));
+        for (name, value) in more.chain([("Origin", page_origin), ("Sec-WebSocket-Protocol", (!protocols.is_empty()).then_some(&*protocols))]) {
             if let Some(value) = value {
                 send!(m, fn(P, P) -> (), request, c"setValue:forHTTPHeaderField:", unsafe { ns_string(m, value) }, unsafe { ns_string(m, name) });
             }

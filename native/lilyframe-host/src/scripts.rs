@@ -827,7 +827,7 @@ fn used_box(view: &mut View, node: Option<usize>, pseudo: Option<&str>, tracks: 
 }
 
 /// Whether the page's own realm asks (not an iframe's, not a worker's).
-fn asked_by_page() -> bool {
+pub(crate) fn asked_by_page() -> bool {
     CALLER.with(|c| c.get()) == REALM_PAGE
 }
 
@@ -2226,8 +2226,9 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // (An Electron app's own scheme answered with bytes rather than a file (`protocol.handle` returning a
             // `Response`, a request with a body): the main process's handler answers the request itself, as Electron's.
             // A page from the web's request of the web too: the main process is its network, its session's cookies,
-            // listeners and CORS.)
-            if !url.starts_with("file:") && crate::electron::answers(url) {
+            // listeners and CORS. So is any page's request of the web that its session is to judge, `asked`, and a WebSocket it opens,
+            // which the main process lets go or not.)
+            if !url.starts_with("file:") && (crate::electron::answers(url) || page && asked_of_session(&request, url)) {
                 // An image the page has already (`picture`: the bridge decoding an img's bytes for a canvas or a WebGL
                 // texture): read from the file the main process keeps for its address, rather than the request sent to
                 // the network again and its bytes carried back in base64 (a second a texture on webglsamples' aquarium).
@@ -2279,6 +2280,9 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 None => Some("{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into()),
             }
         }
+        // Whether the page's session listens to requests of the web: the bridge's own network then carries none of them.
+        // (Whoever asks: an iframe's realm is told too, and sends nothing of its own.)
+        "page.filtered" => Some(if crate::electron::filtered() { "1" } else { "0" }.into()),
         "page.iterations" => {
             // It listens to `animationiteration`: its animations that draw nothing are woken for each.
             crate::motion::hear_iterations();
@@ -2309,7 +2313,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             }
             let request = json::parse(arg)?;
             let url = request.get("url")?.str()?;
-            if url.starts_with("file:") || !crate::electron::answers(url) {
+            if url.starts_with("file:") || !(crate::electron::answers(url) || page && asked_of_session(&request, url)) {
                 return None;
             }
             // (`raw`, a bridge that takes a body as bytes: its fetch and its XMLHttpRequest.)
@@ -2665,6 +2669,15 @@ const DOCUMENT: &str = "document\n";
 /// Whether the main process's answer to a request is opaque: another origin's, asked without CORS (Fetch §3.2.6).
 fn is_opaque(answer: &str) -> bool {
     json::parse(answer).is_some_and(|a| a.get("type").and_then(Json::str) == Some("opaque"))
+}
+
+/// Whether what the page asks of `url` is its session's to judge: a request (`electron::asked`), or a WebSocket it is about to open, where
+/// its session listens.
+fn asked_of_session(request: &Json, url: &str) -> bool {
+    if request.get("socket").and_then(Json::boolean) == Some(true) {
+        return crate::electron::filtered() && ["ws:", "wss:"].iter().any(|s| url.get(..s.len()).is_some_and(|u| u.eq_ignore_ascii_case(s)));
+    }
+    crate::electron::asked(url)
 }
 
 fn is_image(request: &Json) -> bool {

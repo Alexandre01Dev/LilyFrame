@@ -6,7 +6,7 @@
   /* global currentScript:writable, connectedSteps:writable, disconnectedSteps:writable, childrenChanged:writable, attributeSteps:writable */
   /* global documentWrite:writable, pointerCaptureChanged:writable, pointerCapture:writable, execClipboard:writable */
   /* global historyIndex:writable, viewport:writable, colorScheme:writable, reportedTitle:writable */
-  /* global networkPage:writable, frameScripts:writable, pageUserAgent:writable, pageLanguages:writable, readyState:writable, clock:writable, clockLive:writable */
+  /* global networkPage:writable, corsPage:writable, frameScripts:writable, pageUserAgent:writable, pageLanguages:writable, readyState:writable, clock:writable, clockLive:writable */
   /* global loadMayCome:writable, timeOrigin:writable, userClipboardKey:writable, pageHidden:writable, frameDue:writable, opaqueOrigin:writable */
 
   const mainDocument = N.main();
@@ -3257,6 +3257,7 @@
       if (!hostLoaded) {
         // (A page from the web whose network is an Electron app's main process: its cookies and navigations are its.)
         networkPage = !!m.network;
+        corsPage = networkPage || typeof m.corsOrigin === 'string';
         // (Of all this world's realms: an iframe's asks for its iframes' and its workers' texts as this page does.)
         // (So does one of no address, a srcdoc or a data: URL's document, within a page from the web: `ofNetwork`.)
         if (networkPage || m.ofNetwork === true) shared.network = true;

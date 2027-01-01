@@ -342,6 +342,9 @@ pub struct LoadSaid {
     /// `"noWebSecurity": true`: the page's app turned its window's web security off (Electron's `webSecurity: false`),
     /// CORS with it (net/cors.rs).
     pub no_web_security: bool,
+    /// `"corsOrigin"`: the origin of a page of an application's own scheme (an Electron app's `app://host`, `null` for a scheme that is not
+    /// standard), whose requests of another origin are under CORS as one of the web's are. None when it is said twice.
+    pub cors_origin: Option<String>,
     /// `"opaque": true`: the page's origin is opaque (an iframe's page in a sandbox without allow-same-origin, a data:
     /// page; lilyframe-host's scripts.rs), whatever its address says. Its world then has no storage
     /// (`IdbWorld::host_loaded` given no address).
@@ -375,7 +378,7 @@ fn read_said(json: &str) -> Option<LoadSaid> {
     p += 1;
     // (Each time a field is said: once, or it says nothing.)
     let (mut hrefs, mut flags) = (Vec::new(), [(0, false); 3]);
-    let (mut policies, mut policies_of) = (Vec::new(), None);
+    let (mut policies, mut policies_of, mut cors_origins) = (Vec::new(), None, Vec::new());
     loop {
         ws(&mut p);
         if b.get(p) == Some(&b'}') {
@@ -391,6 +394,8 @@ fn read_said(json: &str) -> Option<LoadSaid> {
         if k == "href" {
             let mut at = p;
             hrefs.push(json_string(b, &mut at));
+        } else if k == "corsOrigin" {
+            cors_origins.push(json_string(b, &mut p.clone())?);
         } else if k == "policies" || k == "policiesOf" {
             let said = json_string(b, &mut p.clone())?;
             if k == "policies" { policies.push(said) } else { policies_of = Some(said) }
@@ -406,7 +411,7 @@ fn read_said(json: &str) -> Option<LoadSaid> {
         }
     }
     let [network, no_web_security, opaque] = flags.map(|(times, said)| times == 1 && said);
-    Some(LoadSaid { href: hrefs.pop().filter(|_| hrefs.is_empty()).flatten(), network, no_web_security, opaque, policies: (!policies.is_empty()).then(|| policies.join(", ")), policies_of })
+    Some(LoadSaid { href: hrefs.pop().filter(|_| hrefs.is_empty()).flatten(), network, no_web_security, cors_origin: cors_origins.pop().filter(|_| cors_origins.is_empty()), opaque, policies: (!policies.is_empty()).then(|| policies.join(", ")), policies_of })
 }
 
 /// Skips a JSON string, as strict as `json_string` on what it escapes, decoding nothing.

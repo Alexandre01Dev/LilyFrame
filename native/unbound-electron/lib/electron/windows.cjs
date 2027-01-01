@@ -1588,6 +1588,8 @@ class BrowserWindow extends EventEmitter {
       ...(this._site && this._site.network && wc._policyText ? { policies: wc._policyText } : {}),
       // (webPreferences.webSecurity: false, which the app alone sets: its page reads other origins' answers without CORS.)
       ...(this._prefs.webSecurity === false ? { noWebSecurity: true } : {}),
+      // (Its session listens to requests of the web: every one of its page is asked of this process. Said again when that changes.)
+      ...(followsFilter(link, wc.session) ? { filtered: true } : {}),
       // (The schemes registered as privileged: a standard one's addresses have an origin of their own in the page, as
       // http's do, and a page of a secure one is a secure context.)
       standardSchemes: lazy.protocol.schemesWith('standard'),
@@ -3308,6 +3310,23 @@ class UnreadAnswer extends RawAnswer {
   }
 }
 
+/** The windows told whether their session listens to requests of the web, by their links. */
+const followed = new Map();
+/** Whether the session of a window does now; the window is told when that changes, as long as `link` is open. */
+function followsFilter(link, session) {
+  const one = { session, said: session._filtersWeb };
+  if (!followed.has(link)) link.once('close', () => followed.delete(link));
+  followed.set(link, one);
+  lazy.protocol.hearing.add(tellFilters);
+  return one.said;
+}
+function tellFilters() {
+  for (const [link, one] of followed) {
+    const now = one.session._filtersWeb;
+    if (now !== one.said) link.send(TO_WINDOW.FILTERED, Buffer.from([(one.said = now) ? 1 : 0]));
+  }
+}
+
 /** A fetch's cache modes, but for the usual one (http-cache.cjs). */
 const FETCH_CACHE = new Set(['no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached']);
 
@@ -3339,7 +3358,14 @@ function fetchReferrer(referrer, context) {
   return !context.opaque && origin && origin === lazy.protocol.originOf(context.initiator) ? { referrer } : {};
 }
 
-async function fetchForPage({ url, method, headers, body, body64, credentials, mode, destination, cache, referrer }, context, raw, signal) {
+async function fetchForPage({ url, method, headers, body, body64, credentials, mode, destination, cache, referrer, socket, unread }, context, raw, signal) {
+  // (A WebSocket its page is about to open: whether it goes, and with which headers.)
+  if (socket === true) {
+    const more = await lazy.protocol.socketAsked(String(url), context);
+    return JSON.stringify(more && { status: 101, statusText: 'Switching Protocols', headers: more });
+  }
+  // (What it is for, as webRequest names it.)
+  context = { ...context, resourceType: { image: 'image', video: 'media', audio: 'media', font: 'font' }[destination] || (unread ? 'ping' : 'xhr') };
   const said = (answer, bytes) => {
     if (!raw) return JSON.stringify({ ...answer, body64: bytes.toString('base64') });
     raw.bytes(JSON.stringify(answer), bytes);
@@ -3378,7 +3404,7 @@ async function fetchForPage({ url, method, headers, body, body64, credentials, m
     return said({ status: 200, statusText: 'OK', headers: { 'content-type': contentType(r.file) } }, bytes);
   }
   const where = r.url && r.url !== String(url) ? { url: r.url } : {};
-  const type = r.opaque ? 'opaque' : context && context.initiator && /^https?:/i.test(String(url)) && lazy.protocol.originOf(String(url)) !== lazy.protocol.originOf(context.initiator) ? 'cors' : 'basic';
+  const type = r.opaque ? 'opaque' : context && context.initiator && (context.opaque || !/^file:/i.test(context.initiator)) && /^https?:/i.test(String(url)) && lazy.protocol.originOf(String(url)) !== lazy.protocol.originOf(context.initiator) ? 'cors' : 'basic';
   const answer = { status: r.status, statusText: r.statusText, headers: r.headers, ...where, ...(r.redirected ? { redirected: true } : {}), type, ...(r.behind ? { behind: r.behind } : {}), ...(r.noStore && destination === 'image' ? { noStore: true } : {}) };
   if (!r.stream) return said(answer, r.bytes || Buffer.alloc(0));
   try {

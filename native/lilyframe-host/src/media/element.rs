@@ -178,7 +178,7 @@ impl Elements {
             }
             let asked = crate::json::parse(request)?;
             let url = asked.get("url")?.str()?;
-            if url.starts_with("file:") || !crate::electron::answers(url) {
+            if url.starts_with("file:") || !(crate::electron::answers(url) || crate::scripts::asked_by_page() && crate::electron::asked(url)) {
                 return None;
             }
             let range = asked.get("headers").and_then(|h| h.get("range")).and_then(crate::json::Json::str);

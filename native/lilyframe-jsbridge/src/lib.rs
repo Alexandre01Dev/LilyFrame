@@ -915,7 +915,7 @@ pub unsafe extern "C" fn lfjs_call(js: *mut Lfjs, name: *const c_char, arg: *con
         let dom = unsafe { lilyjs_dom(js) } as *mut dom::ffi::DomWorld;
         if !dom.is_null() {
             let text = if arg.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(arg as *const u8, length) } };
-            let idb::LoadSaid { href, network, no_web_security, opaque, policies, policies_of } = std::str::from_utf8(text).map(idb::load_said).unwrap_or_default();
+            let idb::LoadSaid { href, network, no_web_security, cors_origin, opaque, policies, policies_of } = std::str::from_utf8(text).map(idb::load_said).unwrap_or_default();
             let first = world::World::of(js).and_then(world::World::beside);
             // (An opaque origin's page, as the host says it: no origin's storage, whatever its address, as if opaque.)
             if first.is_none() {
@@ -943,7 +943,15 @@ pub unsafe extern "C" fn lfjs_call(js: *mut Lfjs, name: *const c_char, arg: *con
                 let web = href.as_deref().is_some_and(|h| matches!(h.split(':').next().map(str::to_ascii_lowercase).as_deref(), Some("http" | "https")));
                 w.network_page.set(web && network);
                 let own = || href.as_deref().and_then(|h| net::Url::parse(h).ok()).filter(|_| !opaque).map(|u| u.origin());
-                *w.web_origin.borrow_mut() = (w.network_page.get() && !no_web_security).then(|| own().unwrap_or_else(|| "null".into()));
+                // (A page of an application's own scheme is held to CORS too, its origin the host's word.)
+                let own_scheme = || cors_origin.filter(|_| !web).map(|origin| if opaque { "null".into() } else { origin });
+                *w.web_origin.borrow_mut() = if no_web_security {
+                    None
+                } else if w.network_page.get() {
+                    Some(own().unwrap_or_else(|| "null".into()))
+                } else {
+                    own_scheme()
+                };
             }
         }
     }

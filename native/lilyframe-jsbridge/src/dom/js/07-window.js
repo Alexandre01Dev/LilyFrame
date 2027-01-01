@@ -1956,7 +1956,7 @@
       if (b.type && !s.headers.has('content-type')) s.headers.set('content-type', b.type);
       // Another origin over the network, when the host granted it (076-net.js).
       const extra = { credentials: this.withCredentials ? 'include' : 'same-origin', mode: 'cors' };
-      if (netRoute(s.url, extra) && (s.async || !networkPage)) {
+      if (netRoute(s.url, extra) && (s.async || !corsPage)) {
         netXhrSend(this, s, b.record || b.bytes);
         return;
       }
@@ -2724,6 +2724,8 @@
   // servers it is loaded from set and its fetches carry (the host asks the main process: `cookie.get`, `cookie.set`);
   // anywhere else, or when the host does not answer, the page's own.
   let networkPage = false;
+  // Its requests of another origin are under CORS, checked natively (src/net/cors.rs): a page from the web, or one of an application's own scheme.
+  let corsPage = false;
   function documentCookie() {
     if (opaqueOrigin) refuseOpaque('read', 'cookie', 'Document', OPAQUE_SANDBOXED, "Cookies are disabled inside 'data:' URLs.");
     if (networkPage) {

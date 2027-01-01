@@ -59,6 +59,8 @@ pub const INIT: u8 = 4;
 pub const FILE: u8 = 9;
 /// Files of `FILE` the main process has written: `[[path, number], ...]`.
 pub const WRITTEN: u8 = 10;
+/// Whether the page's session listens to requests of the web (one byte, 0 or 1): said again when that changes (`Link::filtered`).
+pub const FILTERED: u8 = 11;
 /// Frame kinds, window to main process.
 pub const HELLO: u8 = 0;
 pub const FROM_PAGE: u8 = 1;
@@ -96,6 +98,8 @@ pub struct Init {
     pub network: bool,
     /// The app turned its window's web security off (`webPreferences.webSecurity: false`): no CORS for its page.
     pub no_web_security: bool,
+    /// Its session listens to requests of the web, as it starts (`Link::filtered`).
+    pub filtered: bool,
     /// The page's user agent (its webContents' as the main process says it: the one set on it, its session's, or
     /// `app.userAgentFallback`), navigator's in the page; none from an older main process.
     pub user_agent: Option<String>,
@@ -157,6 +161,9 @@ struct Link {
     says: AtomicU8,
     /// Its page paints no canvas where it has no background (`set_clear_page`).
     clear: AtomicBool,
+    /// Its session listens to requests of the web (webRequest, `protocol.handle('https')`): every one of its page is the main process's,
+    /// which lets it go, cancels it or changes it.
+    filtered: AtomicBool,
     /// Ends the connection (a page's, when the window drops the page); None for streams that cannot say.
     closer: Option<Closer>,
 }
@@ -828,6 +835,7 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
                 }
                 let root = page_on_disk(json.get("disk"), network);
                 let no_web_security = json.get("noWebSecurity").and_then(|n| n.boolean()).unwrap_or(false);
+                let filtered = json.get("filtered").and_then(|n| n.boolean()).unwrap_or(false);
                 let referrer = json.get("referrer").and_then(|r| r.str()).unwrap_or_default().to_owned();
                 let policy = answers_policy(&json);
                 let policies = answers_policies(&json);
@@ -837,7 +845,7 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
                 if let Some(dark) = json.get("colorScheme").and_then(|s| s.str()).and_then(color_scheme) {
                     crate::set_color_scheme(dark);
                 }
-                break Init { text, preload, url, standard_schemes, secure_schemes, zoom, network, no_web_security, user_agent, referrer, policy, policies, locale, root };
+                break Init { text, preload, url, standard_schemes, secure_schemes, zoom, network, no_web_security, filtered, user_agent, referrer, policy, policies, locale, root };
             }
             Some((FILE, body)) => file_came(body),
             Some((kind, _)) => return Err(format!("electron: frame of kind {kind} before INIT")),
@@ -848,6 +856,7 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
         writer: Mutex::new(writer),
         state: Mutex::new(State::default()),
         answered: Condvar::new(),
+        filtered: AtomicBool::new(init.filtered),
         init,
         next_request: AtomicU64::new(1),
         files: Mutex::new(HashMap::new()),
@@ -940,6 +949,9 @@ fn page_schemes_of(init: &Init, href: &str) -> String {
     } else if init.network && scheme.is_some_and(|s| matches!(s.as_str(), "about" | "data")) {
         // (A srcdoc's or a data: URL's document in it: what it names is asked of the main process too, in the same words.)
         out.push_str(",\"ofNetwork\":true");
+    } else if !init.no_web_security && own_scheme(href) {
+        // (A page of the app's own scheme is held to CORS as one of the web is; Chromium holds a file to none, in an Electron app.)
+        out.push_str(&format!(",\"corsOrigin\":{}", crate::json::quote(&own_origin(init, href))));
     }
     // (Its webContents' user agent, navigator's: a Chromium renderer takes its frame's at commit, an iframe's included.)
     if let Some(agent) = &init.user_agent {
@@ -1005,6 +1017,28 @@ fn asked_name(name: &str) -> Cow<'_, str> {
         },
         _ => name.into(),
     }
+}
+
+/// The origin of an address of the app's own scheme: `app://host` for a standard one, opaque (`null`) for any other.
+fn own_origin(init: &Init, href: &str) -> String {
+    let (scheme, rest) = href.trim().split_once(':').unwrap_or_default();
+    let scheme = scheme.to_ascii_lowercase();
+    let host = rest.trim_start_matches('/').split(['/', '?', '#']).next().unwrap_or_default();
+    if init.standard_schemes.contains(&scheme) && !host.is_empty() { format!("{scheme}://{}", host.to_ascii_lowercase()) } else { "null".into() }
+}
+
+/// Whether the page's session listens to requests of the web (`FILTERED`).
+pub fn filtered() -> bool {
+    link().is_some_and(|l| l.filtered.load(Ordering::SeqCst))
+}
+
+/// Whether what the page itself asks of `url` (its scripts, its pictures, its films; not its iframes) is the main process's to answer:
+/// what `answers` says, and an address of the web where its session listens, or where its page is of the app's own scheme, under CORS.
+pub fn asked(url: &str) -> bool {
+    answers(url)
+        || web_address(url)
+            && current_frame().is_none()
+            && link().is_some_and(|l| l.filtered.load(Ordering::SeqCst) || !l.init.no_web_security && l.init.url.as_deref().is_some_and(own_scheme))
 }
 
 /// Whether the main process answers `url` for this window: an address of the app's own scheme, and, for a page from
@@ -1571,6 +1605,10 @@ fn read_loop(link: Arc<Link>, mut reader: Box<dyn Read + Send>) {
                 files_written(&body);
                 continue;
             }
+            FILTERED => {
+                link.filtered.store(body.first() != Some(&0), Ordering::SeqCst);
+                continue;
+            }
             REPLY if body.len() >= 8 => {
                 let id = u64::from_le_bytes(body[..8].try_into().unwrap_or_default());
                 answered(&link, id, String::from_utf8_lossy(&body[8..]).into_owned(), None);
@@ -2078,12 +2116,14 @@ mod tests {
     /// uses crypto.subtle); nothing when the app registered none, and no secure context for a page of another scheme.
     #[test]
     fn a_page_is_told_the_privileged_schemes() {
-        let init = Init { standard_schemes: vec!["app-std".into()], secure_schemes: vec!["app-std".into(), "app-sec".into()], ..Init::default() };
+        // (Without web security, which would say their origins too: `a_page_of_an_own_scheme_is_told_its_origin`.)
+        let apart = Init { no_web_security: true, ..Init::default() };
+        let init = Init { standard_schemes: vec!["app-std".into()], secure_schemes: vec!["app-std".into(), "app-sec".into()], ..apart.clone() };
         assert_eq!(page_schemes_of(&init, "app-std://app/channels/me"), r#","standardSchemes":["app-std"],"secureContext":true"#);
         assert_eq!(page_schemes_of(&init, "APP-SEC://x/"), r#","standardSchemes":["app-std"],"secureContext":true"#);
         assert_eq!(page_schemes_of(&init, "app-other://x/"), r#","standardSchemes":["app-std"]"#);
         assert_eq!(page_schemes_of(&init, "http://app-std/"), r#","standardSchemes":["app-std"]"#);
-        assert_eq!(page_schemes_of(&Init::default(), "app-std://app/"), "");
+        assert_eq!(page_schemes_of(&apart, "app-std://app/"), "");
     }
 
     /// The page is told its webContents' user agent (INIT's `userAgent`), navigator's, whatever its address (an iframe's
@@ -2111,12 +2151,38 @@ mod tests {
         let init = Init { network: true, ..Init::default() };
         assert_eq!(page_schemes_of(&init, "https://claude.ai/new"), r#","network":true"#);
         assert_eq!(page_schemes_of(&init, "HTTP://127.0.0.1:8080/"), r#","network":true"#);
-        assert_eq!(page_schemes_of(&init, "app-x://h/"), "");
+        assert_eq!(page_schemes_of(&init, "file:///a/app.html"), "");
         assert_eq!(page_schemes_of(&Init::default(), "https://claude.ai/"), "");
         let init = Init { no_web_security: true, ..init };
         assert_eq!(page_schemes_of(&init, "https://claude.ai/new"), r#","network":true,"noWebSecurity":true"#);
         assert_eq!(page_schemes_of(&init, "app-x://h/"), "");
         assert!(web_address(" https://x/") && web_address("http:x") && !web_address("app://x") && !web_address("/a.js") && !web_address("httpx://y"));
+    }
+
+    /// A page of the app's own scheme is held to CORS, its origin its host's where the scheme is standard; a file is not, nor any page of a
+    /// window without web security. What the page asks of the web is then the main process's, as where its session listens.
+    #[test]
+    fn a_page_of_an_own_scheme_is_told_its_origin() {
+        let init = Init { standard_schemes: vec!["app-x".into()], ..Init::default() };
+        assert_eq!(page_schemes_of(&init, "App-X://Host/a?b#c"), r#","standardSchemes":["app-x"],"corsOrigin":"app-x://host""#);
+        assert_eq!(page_schemes_of(&init, "app-x:host"), r#","standardSchemes":["app-x"],"corsOrigin":"app-x://host""#);
+        assert_eq!(page_schemes_of(&init, "app-y://host/"), r#","standardSchemes":["app-x"],"corsOrigin":"null""#);
+        assert_eq!(page_schemes_of(&init, "file:///a/b.html"), r#","standardSchemes":["app-x"]"#);
+        assert_eq!(page_schemes_of(&Init { no_web_security: true, ..init }, "app-x://host/"), r#","standardSchemes":["app-x"]"#);
+        let asks = |said: &str| {
+            let mut frames = Vec::new();
+            write_frame(&mut frames, INIT, said.as_bytes()).unwrap();
+            let link = handshake(&mut std::io::Cursor::new(frames), Box::new(std::io::sink()), "t", 1, None).unwrap();
+            pages().push((9401, link));
+            let asks = with_page(9401, || (asked("https://api.test/"), asked("file:///a"), answers("https://api.test/"), filtered()));
+            drop_page(9401);
+            asks
+        };
+        assert_eq!(asks(r#"{"url":"file:///a/b.html"}"#), (false, false, false, false));
+        assert_eq!(asks(r#"{"url":"file:///a/b.html","filtered":true}"#), (true, false, false, true));
+        assert_eq!(asks(r#"{"url":"app-x://host/"}"#), (true, false, false, false));
+        assert_eq!(asks(r#"{"url":"app-x://host/","noWebSecurity":true}"#), (false, false, false, false));
+        assert_eq!(asks(r#"{"url":"https://a.test/","network":true}"#), (true, false, true, false));
     }
 
     /// A page from the web is told what it is held to: its answer's policies, an iframe's its own answer's; a page with no answer
