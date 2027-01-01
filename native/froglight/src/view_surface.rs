@@ -194,7 +194,7 @@ impl Surface {
     }
 
     /// Its pixels, locked for writing: none of the GPU's work is under way on them.
-    fn write<R>(&self, f: impl FnOnce(&mut [u8], usize) -> R) -> Option<R> {
+    pub fn write<R>(&self, f: impl FnOnce(&mut [u8], usize) -> R) -> Option<R> {
         // SAFETY: locked while the slice lives; its length is the surface's rows times their stride.
         unsafe {
             if IOSurfaceLock(self.0, 0, std::ptr::null_mut()) != 0 {

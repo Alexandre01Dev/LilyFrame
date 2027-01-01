@@ -28,19 +28,46 @@ pub fn open(jpeg: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     read(jpeg, (width, height), &mut rgba).then_some((width, height, rgba))
 }
 
-/// A JPEG `takes` holds of read into `out`, which has four bytes for each of its pixels. False when the reader finds a fault in
-/// it, `out` then half written.
-fn read(jpeg: &[u8], (width, height): (u32, u32), out: &mut [u8]) -> bool {
+/// The same straight into memory the graphics card reads it from: blue, green, red and alpha, `height` rows in `out`, each `row`
+/// bytes after the one before. False as `read`'s.
+pub(crate) fn read_rows(jpeg: &[u8], (width, height): (u32, u32), out: &mut [u8], row: usize) -> bool {
+    use zune_jpeg::ScanlineReadStatus::{Complete, NeedMoreInput, RowsProcessed};
+    if row < width as usize * 4 || row.checked_mul(height as usize).is_none_or(|all| all > out.len()) {
+        return false;
+    }
+    std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let mut reader = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(jpeg), options((width, height), ColorSpace::BGRA));
+        if reader.decode_headers().is_err() || reader.dimensions() != Some((width as usize, height as usize)) {
+            return false;
+        }
+        let (mut rows, mut at) = (reader.scanline_output(), 0);
+        while at < height as usize {
+            match rows.read_scanlines(&mut out[at * row..height as usize * row], row) {
+                Ok(RowsProcessed { rows }) if rows > 0 => at += rows,
+                Ok(RowsProcessed { .. } | NeedMoreInput | Complete) | Err(_) => return false,
+            }
+        }
+        rows.finish().is_ok()
+    }))
+    .unwrap_or(false)
+}
+
+fn options((width, height): (u32, u32), colours: ColorSpace) -> DecoderOptions {
     // (Strict: a fault ends it. Loose, it fills what is missing with grey, which is the system's codec's to do.)
-    let options = DecoderOptions::default()
+    DecoderOptions::default()
         .set_strict_mode(true)
         .set_max_width(width as usize)
         .set_max_height(height as usize)
         .jpeg_set_max_scans(SCANS)
-        .jpeg_set_out_colorspace(ColorSpace::RGBA);
+        .jpeg_set_out_colorspace(colours)
+}
+
+/// A JPEG `takes` holds of read into `out`, which has four bytes for each of its pixels. False when the reader finds a fault in
+/// it, `out` then half written.
+fn read(jpeg: &[u8], (width, height): (u32, u32), out: &mut [u8]) -> bool {
     // (A file of the web that finds a fault in the reader is an image the system's codec opens, not a page ended.)
     std::panic::catch_unwind(AssertUnwindSafe(|| {
-        let mut reader = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(jpeg), options);
+        let mut reader = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(jpeg), options((width, height), ColorSpace::RGBA));
         reader.decode_headers().is_ok()
             && reader.dimensions() == Some((width as usize, height as usize))
             && reader.output_buffer_size() == Some(out.len())
@@ -50,7 +77,7 @@ fn read(jpeg: &[u8], (width, height): (u32, u32), out: &mut [u8]) -> bool {
 }
 
 /// The size of a JPEG the reader is given, by its segments up to its first scan; None for any other file.
-fn takes(d: &[u8]) -> Option<(u32, u32)> {
+pub(crate) fn takes(d: &[u8]) -> Option<(u32, u32)> {
     let be16 = |i: usize| Some(u16::from_be_bytes([*d.get(i)?, *d.get(i + 1)?]));
     if !d.starts_with(&[0xFF, 0xD8]) {
         return None;
@@ -181,6 +208,25 @@ mod tests {
             assert_eq!((w, h), (sw, sh));
             let far: u64 = pixels.iter().zip(&drawn).map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
             assert!(far < 3 * pixels.len() as u64, "{:.2} of 255 apart", far as f64 / pixels.len() as f64);
+        }
+    }
+
+    #[test]
+    fn rows_for_the_card_are_the_same_pixels() {
+        for (name, jpeg) in photographs().into_iter().chain([("ffmpeg".into(), include_bytes!("../../tests/data/ffmpeg-444.jpg").to_vec())]) {
+            let Some((w, h, pixels)) = open(&jpeg) else { continue };
+            // (Rows longer than the picture's, as a surface's are: what is between them is left.)
+            let row = w as usize * 4 + 20;
+            let mut out = vec![7u8; row * h as usize];
+            assert!(read_rows(&jpeg, (w, h), &mut out, row), "{name}");
+            for (y, line) in out.chunks_exact(row).enumerate() {
+                let (shown, beside) = line.split_at(w as usize * 4);
+                assert!(beside.iter().all(|&b| b == 7), "{name}");
+                let same = shown.chunks_exact(4).zip(pixels[y * w as usize * 4..].chunks_exact(4)).all(|(a, b)| a == [b[2], b[1], b[0], b[3]]);
+                assert!(same, "{name}, row {y}");
+            }
+            assert!(!read_rows(&jpeg[..jpeg.len() / 2], (w, h), &mut out, row), "{name}: cut short");
+            assert!(!read_rows(&jpeg, (w, h), &mut out[row..], row), "{name}: no room");
         }
     }
 

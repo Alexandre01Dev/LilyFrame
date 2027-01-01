@@ -1064,7 +1064,7 @@ fn declared(d: &[u8]) -> Option<(u32, u32)> {
 
 #[cfg(target_os = "macos")]
 #[path = "decode/jpeg.rs"]
-mod jpeg;
+pub(crate) mod jpeg;
 
 #[cfg(windows)]
 #[path = "decode/webp.rs"]
