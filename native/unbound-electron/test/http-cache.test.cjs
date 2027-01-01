@@ -305,3 +305,17 @@ test('through a session: an iframe shares what is kept with a page of its site, 
   // one in it: their own too. An iframe's document: kept for the iframe, not for the page around it.
   assert.deepEqual(report, [1, 0, 0, 1, 0, 0, 1, 1, 1, 0, 1]);
 });
+
+test('what a request may have changed is forgotten, even while it is being kept', () =>
+  withCache(async ({ cache, server }) => {
+    const ask = (method) => cache.send(SITE, `${SITE}/a`, { method, headers: {} }, server.send);
+    server(`${SITE}/a`, 200, { 'cache-control': 'max-age=600' }, 'before');
+    for (let i = 0; i < 20; i++) {
+      server.asked.length = 0;
+      await ask('GET');
+      await ask(['PUT', 'POST', 'DELETE', 'PATCH'][i % 4]);
+      await ask('GET');
+      assert.equal(server.asked.filter((a) => a.method === 'GET').length, 2, `time ${i}`);
+      await ask('PUT');
+    }
+  }));
