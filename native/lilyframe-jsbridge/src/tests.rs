@@ -2456,7 +2456,6 @@ fn an_endless_script_is_stopped_and_the_world_goes_on() {
     assert_eq!(w.eval("1 + 1"), "2");
 }
 
-/// `alert`, `confirm` and `prompt` wait for the user and give their answer; that time is not the script's, which its budget
 /// How a script of a world of its own ends, of this memory and with this time: its status, its error. (A world each: what V8 optimizes,
 /// and when, depends on what ran before.)
 #[cfg(feature = "v8")]
@@ -2513,6 +2512,91 @@ fn a_loop_is_stopped_at_its_memory_whatever_it_keeps() {
     }
 }
 
+/// Wherever a page writes an endless loop that nothing stops (V8 unrolled it), its process ends: at the top of a script, which a native
+/// function runs as the page loads, as in a timer. Each place in a process of its own.
+#[test]
+#[cfg(all(feature = "v8", unix))]
+fn an_endless_script_ends_its_process_wherever_it_is_written() {
+    const HERE: &str = "LILYFRAME_TEST_ENDLESS";
+    const LOOP: &str = "for (;;) globalThis.last = new Array(1000)";
+    let Ok(script) = std::env::var(HERE) else {
+        let name = concat!(module_path!(), "::an_endless_script_ends_its_process_wherever_it_is_written").split_once("::").unwrap().1;
+        let frame = "const f = document.createElement('iframe'); document.body.append(f);";
+        let places = [
+            ("the top of a script", LOOP.to_string()),
+            ("a module", format!("module {LOOP}")),
+            ("what import() gives", format!("import('data:text/javascript,{}')", LOOP.replace(' ', "%20"))),
+            ("a promise", format!("Promise.resolve().then(() => {{ {LOOP} }})")),
+            ("a microtask", format!("queueMicrotask(() => {{ {LOOP} }})")),
+            ("a refused promise", format!("addEventListener('unhandledrejection', () => {{ {LOOP} }}); Promise.reject(1)")),
+            ("a timer", format!("setTimeout(() => {{ {LOOP} }}, 1)")),
+            ("a frame", format!("requestAnimationFrame(() => {{ {LOOP} }})")),
+            ("an event", format!("document.body.addEventListener('click', () => {{ {LOOP} }}); setTimeout(() => document.body.click(), 1)")),
+            ("an attribute", format!("document.body.setAttribute('onclick', '{LOOP}'); document.body.click()")),
+            ("a script the page adds", format!("const s = document.createElement('script'); s.textContent = '{LOOP}'; document.body.append(s)")),
+            ("an iframe's window", format!("{frame} f.contentWindow.eval('{LOOP}')")),
+            ("an iframe's timer", format!("{frame} f.contentWindow.setTimeout(f.contentWindow.Function('{LOOP}'), 1)")),
+            ("javascript:", format!("const a = document.createElement('a'); a.href = 'javascript:{LOOP}'; document.body.append(a); a.click()")),
+            ("an observer", format!("new MutationObserver(() => {{ {LOOP} }}).observe(document.body, {{ attributes: true }}); document.body.id = 'x'")),
+            ("a new element's class", format!("customElements.define('a-b', class extends HTMLElement {{ connectedCallback() {{ {LOOP} }} }}); document.body.append(document.createElement('a-b'))")),
+        ];
+        let (mut by_the_last_resort, mut wrong) = (0, Vec::new());
+        for (place, script) in places {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([name, "--exact", "--nocapture", "--test-threads", "1"])
+                .env(HERE, script)
+                .env("LFJS_V8_FLAGS", "--turboshaft-loop-unrolling")
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let began = std::time::Instant::now();
+            let code = loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    break status.code();
+                }
+                if began.elapsed().as_secs() > 60 {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    break None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            };
+            let mut said = String::new();
+            std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut said).unwrap();
+            let ended = code == Some(41) && said.contains("ended 1 300");
+            by_the_last_resort += usize::from(ended);
+            // (V8 may stop one all the same: it is not always unrolled in time.)
+            if !ended && !said.contains("stopped by V8") {
+                wrong.push(format!("{place}: {code:?} {}", said.trim()));
+            }
+        }
+        println!("{by_the_last_resort} by the last resort, the others by V8");
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        assert!(by_the_last_resort >= 8, "{by_the_last_resort}: the others were stopped by V8");
+        return;
+    };
+    unsafe extern "C" fn end(_: *mut c_void, why: c_int, amount: u64) {
+        println!("ended {why} {amount}");
+        unsafe { libc::_exit(40 + why) };
+    }
+    unsafe { lfjs_set_last_resort(end, std::ptr::null_mut()) };
+    let w = World::new();
+    unsafe { lfjs_set_budget(w.js, 300) };
+    let (kind, script) = script.strip_prefix("module ").map_or(("{}", script.as_str()), |script| (r#"{"type":"module"}"#, script));
+    let page = r##"{"href":"file:///site/page.html","viewport":[400,300,1],"document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"head","a":{},"c":[]},{"i":3,"t":"body","a":{},"c":[{"i":4,"t":"script","a":KIND,"r":CODE}]}]}]}}"##;
+    let page = page.replace("KIND", kind).replace("CODE", &format!("{script:?}"));
+    let mut stopped = false;
+    let mut call = |name: &std::ffi::CStr, arg: &str| stopped |= unsafe { lfjs_call(w.js, name.as_ptr(), arg.as_ptr().cast(), arg.len()) } == LFJS_INTERRUPTED;
+    call(c"__lily_load", &page);
+    call(c"__lily_run", "");
+    for now in 1..60 {
+        call(c"__lily_pump", &(now * 20).to_string());
+    }
+    println!("{}", if stopped { "stopped by V8" } else { "the loop never ran" });
+}
+
+/// `alert`, `confirm` and `prompt` wait for the user and give their answer; that time is not the script's, which its budget
 /// stops all the same afterwards.
 #[test]
 fn a_script_waits_for_the_users_answer() {

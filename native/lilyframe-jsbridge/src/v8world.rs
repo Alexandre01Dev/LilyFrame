@@ -287,6 +287,22 @@ impl InNative {
     }
 }
 
+/// A script of the page's that a native function runs (one of its elements' as it loads, a module, its microtasks): its time is the
+/// script's again, until it comes back.
+struct InScript(u32);
+
+impl InScript {
+    fn enter() -> InScript {
+        InScript(InNative::aside())
+    }
+}
+
+impl Drop for InScript {
+    fn drop(&mut self) {
+        InNative::back(self.0);
+    }
+}
+
 impl Drop for InNative {
     fn drop(&mut self) {
         NATIVE.with(|n| n.store(n.load(Ordering::Relaxed).saturating_sub(1), Ordering::Relaxed));
@@ -1355,10 +1371,12 @@ fn tell_rejection(scope: &mut v8::PinScope, promise: v8::Local<v8::Promise>, val
     v8::tc_scope!(let tc, scope);
     let this = v8::undefined(tc);
     let handled = v8::Boolean::new(tc, handled);
+    let _script = InScript::enter();
     let _ = f.call(tc, this.into(), &[promise.into(), value, handled.into()]);
 }
 
 fn microtasks_call(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
+    let _script = InScript::enter();
     scope.perform_microtask_checkpoint();
 }
 
@@ -2339,11 +2357,13 @@ fn origin<'s>(scope: &v8::PinScope<'s, '_>, name: &str, module: bool) -> v8::Scr
 fn evaluate<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>, name: &str, module: bool, kept: Option<crate::code_cache::Site>) -> Option<v8::Local<'s, v8::Value>> {
     if !module {
         let script = compile_script(scope, code, name, kept)?;
+        let _script = InScript::enter();
         return script.run(scope);
     }
     let m = compile_module(scope, code, name, None, None, kept)?;
     ask_ahead(scope, m, name);
     m.instantiate_module(scope, resolve_module)?;
+    let _script = InScript::enter();
     m.evaluate(scope)
 }
 
@@ -2789,7 +2809,9 @@ fn import_now<'s>(scope: &mut v8::PinScope<'s, '_>, resolver: v8::Local<'s, v8::
         let name = normalize(tc, specifier, base)?;
         let m = load_module(tc, &name)?;
         m.instantiate_module(tc, resolve_module)?;
+        let script = InScript::enter();
         let done = m.evaluate(tc)?;
+        drop(script);
         Some((m, done))
     })();
     match loaded {
