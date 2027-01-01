@@ -6,7 +6,7 @@
 #![forbid(unsafe_code)]
 
 use std::panic::AssertUnwindSafe;
-use zune_jpeg::ScanlineReadStatus::{Complete, NeedMoreInput, RowsProcessed};
+use zune_jpeg::ScanlineReadStatus::RowsProcessed;
 use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
 
 /// The most scans of a progressive one: an encoder makes ten.
@@ -53,7 +53,7 @@ pub fn read_rows(jpeg: &[u8], (width, height): (u32, u32), out: &mut [u8], row: 
         while at < height as usize {
             match rows.read_scanlines(&mut out[at * row..height as usize * row], row) {
                 Ok(RowsProcessed { rows }) if rows > 0 => at += rows,
-                Ok(RowsProcessed { .. } | NeedMoreInput | Complete) | Err(_) => return false,
+                Ok(_) | Err(_) => return false,
             }
         }
         rows.finish().is_ok()
