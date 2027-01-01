@@ -4397,8 +4397,21 @@ impl Running {
         self.next_due = None;
     }
 
+    /// While its clock stands still (a film's frame that waits for the page's own promise): the timer or the animation frame the
+    /// page would wait for next comes at the next turn. Whether there was one.
+    pub fn hasten(&mut self, world: &mut dyn JsWorld, view: &mut View) -> bool {
+        let some = self.call(world, view, "__lily_hasten", "") == "1";
+        if some {
+            self.next_due = None;
+        }
+        some
+    }
+
     /// Calls one of the page's functions by name (`--eval runScenario`), what it changes applied.
     pub fn call_function(&mut self, world: &mut dyn JsWorld, view: &mut View, name: &str, arg: &str) -> String {
+        // (What it asked for, a picture, a timer at once, is run at the next turn, as an event's: under a clock that stands still, a
+        // film's, nothing else would have it run.)
+        self.next_due = None;
         self.call(world, view, name, arg)
     }
 

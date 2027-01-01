@@ -349,6 +349,21 @@
     }
     return next;
   }
+  // A film's frame waits for the promise its page gave, and the clock stands still meanwhile (the host's `--give-frames`): what the
+  // page would wait for comes now, at the time that it is. Its next frame, then its next timer that runs once, in turn: an
+  // animation that asks for each frame in the last would otherwise keep a timer waiting for good. Whether there was one.
+  let hastenedFrame = false;
+  function hasten() {
+    if (tasks.length || portsPending()) return '';
+    let timer = null;
+    for (const [id, t] of timers.entries()) if (id > 0 && !t.interval && (!timer || t.due < timer.due)) timer = t;
+    const frame = frameDue !== null && !pageHidden;
+    if (!frame && !timer) return '';
+    hastenedFrame = frame && !(timer && hastenedFrame);
+    if (hastenedFrame) { if (frameDue > clock) frameDue = clock; }
+    else if (timer.due > clock) timer.due = clock;
+    return '1';
+  }
   // A frame: the animation frame callbacks (all of those requested before it, with its time), then the observers.
   function runFrame() {
     const time = frameDue;
