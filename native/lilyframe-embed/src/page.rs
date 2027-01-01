@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 use lilyframe_host::composing::Composing;
@@ -426,7 +426,7 @@ impl Page {
             _ if logic.is_some() => match logic.expect("its logic") {
                 Ok(logic) => world = Some(Box::new(logic)),
                 // (A page `frog embed` built is nothing without it.)
-                Err(why) if description.is_some() => return Err(format!("{page}: its Froglet program does not run: {why}")),
+                Err(why) if description.is_some() => return Err(format!("{page}: {NOT_RUN}: {why}")),
                 Err(why) => why_none = Some(format!("the page's Froglet logic does not run: {why}")),
             },
             // (Every page has a world, scripts of its own or not: its links and the application's messages go through it.)
@@ -604,6 +604,8 @@ const CURSORS: [&str; 36] = [
 
 /// Why a call has no answer, and what is said of a message.
 const NOBODY: &str = "no page is there to answer";
+/// What a page `frog embed` built is without its program, said after its name and before why.
+const NOT_RUN: &str = "its Froglet program does not run";
 const NOBODY_THERE: &str = "messages to the page are lost: no page is there";
 
 /// What waits for the page's scripts.
@@ -633,7 +635,7 @@ impl Post {
 
 /// A build under way.
 struct Building {
-    told: Receiver<Built>,
+    told: own::Asked,
     own: Arc<Own>,
     epoch: u64,
     /// Its files were saved: the page there goes on meanwhile, and this one comes, or is loaded again, when the build is good.
@@ -704,6 +706,8 @@ pub struct Runner {
     drawn: bool,
     moving: bool,
     told_moving: bool,
+    /// Why the page asked for last did not come.
+    absent: Option<String>,
     title: String,
     cursor: &'static str,
     caret: Option<[f32; 4]>,
@@ -756,6 +760,7 @@ impl Runner {
             drawn: false,
             moving: false,
             told_moving: false,
+            absent: None,
             title: String::new(),
             cursor: "default",
             caret: None,
@@ -811,7 +816,7 @@ impl Runner {
         if self.built.is_none()
             && let Some(b) = &self.building
         {
-            self.built = match b.told.try_recv() {
+            self.built = match b.told.ended() {
                 Ok(built) => Some(built),
                 Err(TryRecvError::Empty) => None,
                 Err(TryRecvError::Disconnected) => Some(Err(Vec::new())),
@@ -990,7 +995,7 @@ impl Runner {
         if nothing_there && self.site.is_none() && self.epoch != 0 && !self.waits() {
             // (Before the first page, what is said waits for it. A value and a style are known, for the page once it is mended.)
             self.are_lost(NOBODY_THERE);
-            shared.abandon(self.epoch + 1, None, NOBODY);
+            shared.abandon(self.epoch + 1, None, &self.nobody());
         }
         let mut s = shared.state();
         // (Under the lock its events are told by: whoever has one has the other.)
@@ -1106,6 +1111,7 @@ impl Runner {
     /// A page is asked for by the load `load`: those asked for before are over.
     fn takes_up(&mut self, shared: &Shared, load: u64) {
         self.stay = false;
+        self.absent = None;
         // (What was being built again: the page there is, if it stays; the one that did not come is wanted no more.)
         self.stale |= self.building.take().is_some_and(|b| b.epoch == self.there);
         self.built = None;
@@ -1193,8 +1199,11 @@ impl Runner {
             }
         };
         match built {
-            Ok((d, problems)) => {
+            Ok(own::Made { description: d, problems, said }) => {
                 tell(&mut self.told, &problems);
+                if let Some(said) = said {
+                    self.told.push(Event { value: 1, ..Event::text(EventKind::Console, said) });
+                }
                 let answer = self.open_built(shared, own, d, epoch, again);
                 if let Err(why) = &answer {
                     self.failed(epoch, why.clone());
@@ -1265,7 +1274,7 @@ impl Runner {
     /// A page of ours is there, opened by the load `load`: what the application knows of it, and what it is given back.
     fn opened(&mut self, shared: &Shared, load: u64, description: Option<Arc<Description>>, again: bool) {
         self.replaced(shared, load, again, None);
-        self.there = load;
+        (self.there, self.absent) = (load, None);
         let Again { values, styles, lost, changed } = {
             let mut s = shared.state();
             if load == s.progress.asked {
@@ -1302,7 +1311,7 @@ impl Runner {
         self.begins(shared, epoch);
         let script = Script::open(program, &Side::new(self.id, epoch));
         self.begun(shared, script.is_ok());
-        let script = script?;
+        let script = script.map_err(|why| format!("{NOT_RUN}: {why}"))?;
         if let Some(old) = self.page.take() {
             old.end();
         }
@@ -1479,7 +1488,17 @@ impl Runner {
 
     /// The page the load `load` asked for did not come.
     fn failed(&mut self, load: u64, why: String) {
+        if why.contains(NOT_RUN) {
+            // (Nothing in the page's own files mends that: it is an error of the console too, where who writes the program looks.)
+            self.told.push(Event { value: 2, ..Event::text(EventKind::Console, why.clone()) });
+        }
+        self.absent = Some(why.clone());
         self.told.push(Event { load, ..Event::text(EventKind::LoadFailed, why) });
+    }
+
+    /// Why a call has no answer when no page is there: with why the one asked for did not come, when that is so.
+    fn nobody(&self) -> String {
+        self.absent.as_ref().map_or_else(|| NOBODY.to_owned(), |why| format!("{NOBODY}: {why}"))
     }
 
     /// A page of our own is there, that of the load `epoch`; the web's that was goes.

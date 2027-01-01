@@ -55,6 +55,9 @@ scroll are not). A build that fails leaves the page there and says why, with the
 A call that never ends is ended after 100,000,000 turns of its loops (6 to 13 s here), one that would hold more than 512 MB at once,
 with the file and the line; the next call is answered. (`$FLETVM_STEPS` and `$FLETVM_MEMORY` set other bounds, 0 none. Pages built
 with `--release` are native code and have none.)
+Such a page is bytecode while it is written: `libfletvm_dom` runs it, beside the library, beside frog, or named by `$LILYFRAME_FLETVM`. The public
+frog does not ship that file yet. Without it the page does not come, and the call, the event and the console say so; `frog embed
+<page>.fletx --release` makes the page's program native, which needs clang where it is made, and nothing where it runs.
 
 **What ships.** `frog embed --release ui/hud.fletx` builds a page ahead (a folder's name does when it holds one `.fletx` alone). The
 shipped program holds the page's folder, `lilyframe_embed`, `lilyframe_jsbridge` when a page has JavaScript or it opens an address,

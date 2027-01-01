@@ -56,6 +56,8 @@ struct Heard {
     site: String,
     /// A build failed, and its mistakes were told.
     mistaken: bool,
+    /// The console's last error, told already.
+    complained: Option<String>,
 }
 
 impl<D: Driver> Deref for Page<D> {
@@ -423,8 +425,16 @@ impl<D: Driver> Page<D> {
                 eprintln!("{said}");
             }
             // (A build that fails is told by its mistakes, then as a whole.)
-            Event::LoadFailed { why } if self.watch && !std::mem::take(&mut heard.mistaken) => eprintln!("{why}"),
-            Event::Console { level: Level::Error, text } if self.watch => eprintln!("{text}"),
+            Event::LoadFailed { why } if self.watch => {
+                // (Or by the console's error that says the same.)
+                if !std::mem::take(&mut heard.mistaken) && heard.complained.take().as_ref() != Some(why) {
+                    eprintln!("{why}");
+                }
+            }
+            Event::Console { level: Level::Error, text } if self.watch => {
+                eprintln!("{text}");
+                heard.complained = Some(text.clone());
+            }
             _ => {}
         }
         if heard.said.len() == MOST_EVENTS {
