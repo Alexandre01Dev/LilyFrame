@@ -2955,7 +2955,8 @@ fn write_shape(v: &mut Vec<f32>, item: &Item, shape: &Shape, scale: f32, band: O
     let fine = item.thickness >= BETWEEN_PIXELS as f32;
     let sides = if fine { item.thickness - BETWEEN_PIXELS as f32 } else { item.thickness };
     // (Not a slice of a shadow's texture, which lies edge to edge with others that have none: its fill's edges are put out of it.)
-    let slice = item.matrix != 0 && shape.is_cut() && shape.image != 0;
+    // (A rounded picture is a cut shape too, with its texture and its corners, and nothing left out: its edges are its own.)
+    let slice = item.matrix != 0 && shape.image != 0 && shape.cut != [0.0; 4] && shape.rx == [0.0; 4] && shape.ry == [0.0; 4];
     if (item.matrix != 0 || fine) && !slice {
         let m = 1.5 * scale;
         (x0, y0, x1, y1) = (x0 - m, y0 - m, x1 + m, y1 + m);
@@ -3616,6 +3617,25 @@ mod tests {
                 assert!((at[0] / at[3] - expected[0]).abs() < 1e-5 && (at[1] / at[3] - expected[1]).abs() < 1e-5, "{at:?} {expected:?}");
             }
         }
+    }
+
+    /// Turned, a rounded picture has its soft edges and its corners; a slice of a shadow, which lies edge to edge with others, has none.
+    #[test]
+    fn a_turned_picture_keeps_its_edges_and_a_shadows_slice_has_none() {
+        let rect = Rect { x: 10.0, y: 20.0, w: 100.0, h: 60.0 };
+        let item = Item { kind: ItemKind::Shape, rgba: !0, rect, uv: Rect::default(), radius: 0.0, bottom_radius: 0.0, thickness: 0.0, texture: 1, clip: -1, matrix: 1 };
+        let picture = Shape { rx: [44.0; 4], ry: [44.0; 4], image: 7, image_rect: rect, image_uv: Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, ..Shape::default() };
+        let slice = Shape { rx: [0.0; 4], ry: [0.0; 4], cut: [38.0, 48.0, 28.0, 28.0], ..picture };
+        let quad = |shape: &Shape, matrix: u32| {
+            let mut v = Vec::new();
+            write_shape(&mut v, &Item { matrix, ..item }, shape, 1.0, None);
+            // (Its corners, then the half sides its edges are measured from.)
+            ([v[0], v[1], v[2], v[3]], [v[16], v[17]])
+        };
+        assert_eq!(quad(&picture, 1), ([8.5, 18.5, 111.5, 81.5], [50.0, 30.0]), "a margin for its edges");
+        assert_eq!(quad(&picture, 0), ([10.0, 20.0, 110.0, 80.0], [50.0, 30.0]));
+        assert_eq!(quad(&slice, 1), ([10.0, 20.0, 110.0, 80.0], [54.0, 34.0]), "no edge within the slice");
+        assert_eq!(quad(&slice, 0), ([10.0, 20.0, 110.0, 80.0], [50.0, 30.0]));
     }
 
     #[test]
