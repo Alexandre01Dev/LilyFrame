@@ -17,14 +17,28 @@ lilyframe_ui = { path = "../lilyframe-ui" }
 lilyframe_svg = { path = "../lilyframe-svg" }
 lilyframe_truetype = { path = "../lilyframe-truetype" }
 
+# The level of this crate is the one everything is joined at: at "z" no loop of the library's has wide registers, the photographs'
+# reader's neither. Each of the others keeps the level it is compiled at: what reads, styles and lays out a page for size but not at
+# its price ("s"), the photographs for speed, the rest for size. SPEC.md, 2027-01-01.
 [profile.release]
-opt-level = "z"
+opt-level = 3
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
 panic = "unwind"
 
-# (Its photographs: built for size, the reader takes twice as long. SPEC.md, 2027-01-01.)
+[profile.release.package."*"]
+opt-level = "z"
+
+[profile.release.package.lilyframe_ui]
+opt-level = "s"
+
+[profile.release.package.lilyframe_compiler]
+opt-level = "s"
+
+[profile.release.package.lilyframe_host]
+opt-level = "s"
+
 [profile.release.package.lilyframe_jpeg]
 opt-level = 3
 codegen-units = 1
