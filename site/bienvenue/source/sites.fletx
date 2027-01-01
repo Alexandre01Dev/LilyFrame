@@ -69,7 +69,9 @@ fun paneOf(id: Int): Pane? { for (p in panes) { if (p.id == id) { return p; } };
 
 export fun sitesThere(): Bool { return withSites(); }
 
-fun Word(what: String, n: Int): Node { return <span class={s.word(there: isAsked())} style={{"transition-delay": str(if (isAsked()) n * 55 else n * 16) + "ms"}}>{what}</span>; }
+/// (It reads its own word: one given to it from the loop would stay in the language it was made in.)
+fun Word(n: Int): Node { return <span class={s.word(there: isAsked())} style={{"transition-delay": str(if (isAsked()) n * 55 else n * 16) + "ms"}}>{wordAt(n)}</span>; }
+fun wordAt(n: Int): String { const all = words_(); return if (n < all.length) all[n] else ""; }
 fun words_(): List<String> { return if (inFrench()) ["Et", "si", "cette", "app", "était", "en", "fait", "un navigateur ?"] else ["What", "if", "this", "app", "was", "actually", "a browser?"]; }
 /// What is said beside some of them.
 fun aside(id: Int): String {
@@ -97,7 +99,7 @@ export fun Sites(): Node {
     begin(false);
     return <div class={s.room} data-room="">
         <svg class={s.floor} aria-hidden="true"><path data-floor="" fill="none" stroke="#2F8F8A" stroke-width="1.5" opacity="0.34"/></svg>
-        <p class={s.asks} aria-hidden={if (isAsked()) "false" else "true"}>{for (i in 0..words_().length) <Word what={words_()[i]} n={i}/>}</p>
+        <p class={s.asks} aria-hidden={if (isAsked()) "false" else "true"}>{for (i in 0..words_().length) <Word n={i}/>}</p>
         <div data-frames="">{for (i in 1..7) <Frame id={i}/>}</div>
         <p class={s.soon(there: phaseNow() == 0)} data-soon="">{soon()}</p>
         <Unbound over={closes}/>

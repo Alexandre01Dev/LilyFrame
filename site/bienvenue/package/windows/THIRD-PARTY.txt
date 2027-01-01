@@ -4,6 +4,9 @@ What the application for Windows brings besides. Node.js and V8 come only with t
 ANGLE (libEGL.dll, libGLESv2.dll)
 ==============================================================================
 
+The files of Electron 43.10.1 for Windows (x64), https://github.com/electron/electron/releases/tag/v43.10.1, built from ANGLE f1045d217ab8.
+Electron's licence, and those of what ANGLE is built with: ANGLE.txt, beside this file.
+
 Copyright 2018 The ANGLE Project Authors.
 
 Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:

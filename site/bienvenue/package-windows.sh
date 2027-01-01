@@ -1,6 +1,6 @@
 #!/bin/sh
 # Makes « Welcome to LilyFrame » for Windows 10 and 11 (x64), for a PC that has nothing installed: welcome-to-lilyframe-windows-x64.zip. In Git's sh: OUT=<folder> KIT=<folder> CRT=<folder> sh site/bienvenue/package-windows.sh
-#   KIT=<folder>    froglight.exe, Engine.dll, and ANGLE's libEGL.dll and libGLESv2.dll                       (to be given)
+#   KIT=<folder>    froglight.exe, Engine.dll, and ANGLE's libEGL.dll and libGLESv2.dll: those of Electron 43.10.1, whose sums are below      (to be given)
 #   CRT=<folder>    Microsoft's own libraries: …/VC/Redist/MSVC/<version>/x64/Microsoft.VC143.CRT            (to be given)
 #   OUT=<folder>    where the folder « Welcome to LilyFrame » and its .zip go                                 (to be given)
 #   SITE=<folder>   the page as native code, build.sh <folder> native's                                       (site/bienvenue/built/native/dist)
@@ -25,6 +25,10 @@ says() { python3 -I "$(w "$win/version.py")" "$(w "$1")" "$version" "$2" "$name"
 for f in "$kit/froglight.exe" "$kit/Engine.dll" "$kit/libEGL.dll" "$kit/libGLESv2.dll" "$crt/msvcp140.dll" "$crt/vcruntime140.dll" "$crt/vcruntime140_1.dll" "$site/app.html" "$site/.lily/froglet/app.dll" "$site/sounds/music.m4a"; do [ -f "$f" ] || die "missing $f"; done
 if [ -n "$bridge" ] && [ ! -f "$bridge" ]; then die "missing $bridge"; fi
 quickjs=${QUICKJS:-}; if [ -z "$bridge" ] && [ ! -f "$quickjs" ]; then die "missing QUICKJS=<file>${quickjs:+: $quickjs}: F12 would open a white panel"; fi
+# (ANGLE's two files are the ones whose licences package/windows/ANGLE.txt holds: others, a browser's or an editor's, may not be given away.)
+for s in be35bfef1e527ec3fda08f5c1fd8d88cdacfc5074c044742e7d70b5134581af8:libGLESv2.dll 293808c97f2b5482f876a55dc533c7f2fb5ff0a6462c59e50b880d0df3556d8c:libEGL.dll; do
+    [ "$(sha256sum < "$kit/${s#*:}" | cut -d" " -f1)" = "${s%%:*}" ] || die "$kit/${s#*:} is not the one of Electron 43.10.1"
+done
 if [ -n "$shaders" ]; then ls "$shaders"/*.dxbc >/dev/null 2>&1 && ls "$shaders"/*.dxbc.refl >/dev/null 2>&1 || die "no compiled shaders in $shaders"; fi
 mkdir -p "$out"; out=$(cd "$out" && pwd); d="$out/$name"; c="$d/app"
 if [ -e "$d" ]; then [ -f "$c/app.lfb" ] || [ -f "$c/window/main.js" ] || die "$d is not a folder of this script: not replaced"; rm -rf "$d"; fi
@@ -61,7 +65,7 @@ if [ -n "$shaders" ]; then own=${own:-$c}; mkdir "$own/ShaderCache"; cp "$shader
 
 # 3. The licences.
 cp "$here/../../LICENSE" "$d/Licences"/; for f in AGPL-3.0-only.txt Community.md Enterprise.md EXCLUSIONS.md; do cp "$here/../../LICENSES/$f" "$d/Licences/LICENSES"/; done
-cp "$here/licences/THIRD-PARTY-NOTICES.txt" "$site/fonts/FiraSans-LICENSE.txt" "$d/Licences"/; cp "$win/THIRD-PARTY.txt" "$d/Licences/THIRD-PARTY-WINDOWS.txt"; if [ -n "$bridge" ]; then cp "$here/package/V8.txt" "$d/Licences"/; fi
+cp "$here/licences/THIRD-PARTY-NOTICES.txt" "$site/fonts/FiraSans-LICENSE.txt" "$d/Licences"/; cp "$win/THIRD-PARTY.txt" "$d/Licences/THIRD-PARTY-WINDOWS.txt"; cp "$win/ANGLE.txt" "$d/Licences"/; if [ -n "$bridge" ]; then cp "$here/package/V8.txt" "$d/Licences"/; fi
 { echo "LilyFrame $(git -C "$here" rev-parse --short HEAD 2>/dev/null || echo '(commit not known)')"; echo "FrogEngine-CPP ${ENGINE_COMMIT:-(commit not said)}"; echo "Froglet ${FROGLET_COMMIT:-(commit not said)}"; } > "$d/Licences/VERSION.txt"
 
 # 4. What would stop it elsewhere, or show where it was made, stops the script; then the .zip, the same bytes for the same files.
