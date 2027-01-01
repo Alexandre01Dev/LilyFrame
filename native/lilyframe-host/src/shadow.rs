@@ -1783,6 +1783,7 @@ mod tests {
 
     #[test]
     fn turned_boxes_have_their_shadows_cut_without_a_mask() {
+        use crate::draw::ItemKind;
         let shadow = Shadow { y: 18.0, rgba: Some(0x0000_0066), ..shadow(40.0) };
         let boxes = |turned_cuts: bool| {
             let (mut cache, mut host, mut list) = (Cache::default(), Count(0), DrawList::new());
@@ -1792,7 +1793,7 @@ mod tests {
             list.push_matrix([cos, sin, -sin, cos, 0.0, 0.0]);
             for n in 0..9 {
                 let at = Rect::new(100.0 + 310.0 * (n % 3) as f32, 100.0 + 250.0 * (n / 3) as f32, 290.0, 220.0);
-                paint_outer(&mut cache, &mut host, &mut list, at, [28.0; 4], [28.0; 4], std::slice::from_ref(&shadow), 0xFF, 1.0, true);
+                paint_outer(&mut cache, &mut host, &mut list, at, [28.0; 4], std::slice::from_ref(&shadow), 0xFF, 1.0, true);
             }
             list.pop_matrix();
             let of = |kind: ItemKind| list.items.iter().filter(|i| i.kind == kind).count();
