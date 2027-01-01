@@ -49,6 +49,9 @@
   };
   let viewport = [300, 150, 1];
   const timers = new Map();
+  // The timers a pump has due, the soonest first, those of one time in the order they were set (`listDue`): looked for once,
+  // not all gone through again before each. Null once one may be missing.
+  let dueTimers = null;
   let nextTimer = 1;
   const tasks = [];
   let frameDue = null;
@@ -131,6 +134,7 @@
   let nextInternalTimer = 0;
   function addInternalTimer(handler, ms) {
     const id = --nextInternalTimer;
+    dueTimers = null;
     ms = +ms;
     ms = ms > 0 ? Math.min(ms, MAX_INTERNAL_DELAY) : 0;
     timers.set(id, { handler, args: [], due: liveNow() + ms, interval: 0, nesting: 0 });
@@ -231,6 +235,25 @@
     tracePump = !!o.trace;
     delete G.__lily_pump_options;
   }
+  // `dueTimers`: those set before `last`, a page's timer set by one that runs waiting for the next pump. A chain, for the page
+  // may have its own Array.prototype; most are set in the order they are due, and go at its end.
+  function listDue(last) {
+    let first = null, end = null;
+    for (const [id, t] of timers) {
+      if (id >= last || timerDue(id, t) > clock) continue;
+      const one = { id, t, due: t.due, next: null };
+      if (end === null) first = end = one;
+      else if (end.due <= one.due) end = end.next = one;
+      else if (one.due < first.due) { one.next = first; first = one; }
+      else {
+        let at = first;
+        while (at.next.due <= one.due) at = at.next;
+        one.next = at.next;
+        at.next = one;
+      }
+    }
+    dueTimers = { first, last, clock, wake: timerWake };
+  }
   // Runs what is due by the host's clock: tasks in order, timers by due time, a frame when one is due; up to the host's
   // turn (pumpSlice), at least one of them.
   function pump(now) {
@@ -244,6 +267,7 @@
     portPoll();
     if (mediaApi) mediaApi.poll();
     const last = nextTimer;
+    dueTimers = null;
     const started = Date.now();
     const stats = tracePump ? { tasks: 0, messages: 0, timers: 0, idle: 0, frames: 0, longest: 0, what: '' } : null;
     const run = (what, fn) => {
@@ -280,8 +304,12 @@
         run(fn.lilyMessage ? 'messages' : 'tasks', fn);
         continue;
       }
-      let id = 0, due = Infinity;
-      for (const [k, t] of timers) if (k < last && t.due < due && timerDue(k, t) <= clock) { id = k; due = t.due; }
+      if (dueTimers === null || dueTimers.clock !== clock || dueTimers.wake !== timerWake || dueTimers.last !== last) listDue(last);
+      // (Those cleared meanwhile, and the intervals that ran, are passed.)
+      let first = dueTimers.first;
+      while (first !== null && (timers.get(first.id) !== first.t || first.t.due !== first.due)) first = first.next;
+      dueTimers.first = first;
+      const id = first === null ? 0 : first.id, due = first === null ? Infinity : first.due;
       if (frameDue !== null && !pageHidden && frameDue <= clock && frameDue <= due) {
         if (stats) stats.frames++;
         framed = true;
@@ -308,6 +336,7 @@
       run(t.idle ? 'idle' : 'timers', () => t.handler(...t.args));
       if (t.interval && timers.has(id) && t.due <= clock) t.due = clock + 1;
     }
+    dueTimers = null;
     // (The second's timers all ran: the next ones at the next.)
     if (ranTimers && !yielded || timerWake !== null && timerWake <= clock - 1000) restTimers();
     const next = nextDue();

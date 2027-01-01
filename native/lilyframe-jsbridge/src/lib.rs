@@ -502,7 +502,7 @@ unsafe fn compile_dom(js: *mut Lfjs, flags: u32) -> Result<Vec<u8>, c_int> {
 #[cfg(lfjs_quickjs)]
 fn cached_dom(flags: u32) -> Option<Vec<u8>> {
     let (path, tag) = code_cache::dom_key(flags)?;
-    // Don't create a cache or key for a consumer that never built a DOM.
+    // (No folder nor key made for looking only.)
     if !path.is_file() {
         return None;
     }
@@ -510,6 +510,23 @@ fn cached_dom(flags: u32) -> Option<Vec<u8>> {
     let bytes = code_cache::load(&path, &tag, false, &id)?;
     code_cache::trace("hit", &path, bytes.len());
     Some(bytes)
+}
+
+/// The DOM's bytecode kept for the next start, sealed as a script's is (code_cache.rs): compiling it is the longest thing a
+/// page with scripts waits for. Written by a thread of its own, the page not waiting for the disk. Not by the tests, whose
+/// worlds would write in the user's cache.
+#[cfg(lfjs_quickjs)]
+fn keep_dom(flags: u32, bytes: Option<&[u8]>) {
+    if cfg!(test) {
+        return;
+    }
+    let (Some(bytes), Some((path, tag))) = (bytes.map(<[u8]>::to_vec), code_cache::dom_key(flags)) else { return };
+    let write = move || {
+        if let Some(id) = code_cache::source_id(&path, &DOM_SOURCE.as_bytes()[..DOM_SOURCE.len() - 1]) {
+            code_cache::store(&path, &tag, false, &id, &bytes);
+        }
+    };
+    let _ = std::thread::Builder::new().name("lilyframe-dom".into()).spawn(write);
 }
 
 #[unsafe(no_mangle)]
@@ -599,7 +616,10 @@ pub(crate) unsafe fn new_world(
             if let Some(bytes) = cached_dom(flags) {
                 return Some(bytes);
             }
-            compile_dom(js, flags).ok()
+            let bytes = compile_dom(js, flags).ok();
+            #[cfg(lfjs_quickjs)]
+            keep_dom(flags, bytes.as_deref());
+            bytes
         });
         if let Some(bytes) = bytecode {
             // Kept for the process: iframes' realms run it too.

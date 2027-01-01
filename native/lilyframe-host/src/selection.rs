@@ -118,6 +118,37 @@ pub fn is_word_character(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '\'' | '\u{2019}' | '_')
 }
 
+/// What a pass over the text's lines has asked the fonts of each letter: a page's letters are the same few, thousands of
+/// times, and each asking named its face's file, found it and read its table again.
+#[derive(Default)]
+struct Letters {
+    styles: Vec<LettersOf>,
+    at: usize,
+}
+
+struct LettersOf {
+    face: String,
+    /// Its size, its letters' spacing, its words'.
+    set: [u64; 3],
+    /// How far each letter advances, and whether it only goes on with the one before (`Document::continues`).
+    known: HashMap<char, (f64, bool)>,
+}
+
+impl Letters {
+    /// The letters asked for next are of this style.
+    fn of(&mut self, style: &crate::page::TextStyle, word_spacing: f64) {
+        let set = [style.font_size, style.letter_spacing, word_spacing].map(f64::to_bits);
+        self.at = self.styles.iter().position(|s| s.set == set && s.face == style.face).unwrap_or_else(|| {
+            self.styles.push(LettersOf { face: style.face.clone(), set, known: HashMap::new() });
+            self.styles.len() - 1
+        });
+    }
+
+    fn letter(&mut self, document: &mut Document, style: &crate::page::TextStyle, word_spacing: f64, c: char) -> (f64, bool) {
+        *self.styles[self.at].known.entry(c).or_insert_with(|| (document.advance(style, word_spacing, c), document.continues(style, c)))
+    }
+}
+
 impl TextSelection {
     pub fn is_empty(&self) -> bool {
         match (self.anchor, self.focus) {
@@ -197,6 +228,7 @@ impl TextSelection {
         self.by_command.clear();
         let mut cursors: HashMap<usize, usize> = HashMap::new();
         let (mut shown_leaf, mut shown): (Option<usize>, Vec<char>) = (None, Vec::new());
+        let mut letters = Letters::default();
         let commands = std::mem::take(&mut document.paint);
         for (i, command) in commands.iter().enumerate() {
             if command.kind != core::PAINT_TEXT {
@@ -228,19 +260,21 @@ impl TextSelection {
             let mut glyphs = Vec::new();
             let mut end: Option<f32> = None;
             let left = origin.0 + command.rect.x;
+            letters.of(&style, word_spacing);
             let spaces = |at: f32,
                           cursor: &mut usize,
                           characters: &mut Vec<char>,
                           starts: &mut Vec<f32>,
                           end: &mut Option<f32>,
-                          document: &mut Document| {
+                          document: &mut Document,
+                          letters: &mut Letters| {
                 let mut at = at;
                 while *cursor < full.len() && full[*cursor].is_whitespace() {
                     let space = full[*cursor];
                     characters.push(space);
                     starts.push(at);
                     if space != '\n' && space != '\r' {
-                        at += document.advance(&style, word_spacing, space) as f32;
+                        at += letters.letter(document, &style, word_spacing, space).0 as f32;
                     }
                     *end = Some(at);
                     *cursor += 1;
@@ -253,7 +287,7 @@ impl TextSelection {
             for glyph in placed {
                 let Some(ch) = glyph.character() else { continue };
                 let x = origin.0 + glyph.x;
-                if !characters.is_empty() && document.continues(&style, ch) {
+                if !characters.is_empty() && letters.letter(document, &style, word_spacing, ch).1 {
                     // The letters after a ligature's first came with it.
                     glyphs.push(characters.len() - 1);
                     continue;
@@ -264,10 +298,10 @@ impl TextSelection {
                     characters.push(full[cursor]);
                     starts.push(x);
                     cursor += 1;
-                    end = Some(x + document.advance(&style, word_spacing, ch) as f32);
+                    end = Some(x + letters.letter(document, &style, word_spacing, ch).0 as f32);
                     continue;
                 }
-                spaces(end.unwrap_or(left), &mut cursor, &mut characters, &mut starts, &mut end, document);
+                spaces(end.unwrap_or(left), &mut cursor, &mut characters, &mut starts, &mut end, document, &mut letters);
                 let window = (full.len() - cursor.min(full.len())).min(4);
                 let found = shown[cursor..cursor + window].iter().position(|&c| c == ch).map(|p| p + cursor);
                 if let Some(found) = found {
@@ -278,12 +312,12 @@ impl TextSelection {
                     }
                 }
                 glyphs.push(characters.len());
-                let advance = document.advance(&style, word_spacing, ch) as f32;
+                let advance = letters.letter(document, &style, word_spacing, ch).0 as f32;
                 end = Some(x + advance);
                 // Letters drawn as one glyph: the text's own, each with an equal part of it, as Blink places a caret in a
                 // ligature.
                 let joined = found.filter(|&at| shown[at] != full[at]).map_or(1, |at| {
-                    1 + shown[at + 1..].iter().take_while(|&&c| document.continues(&style, c)).count()
+                    1 + shown[at + 1..].iter().take_while(|&&c| letters.letter(document, &style, word_spacing, c).1).count()
                 });
                 for part in 0..joined {
                     characters.push(found.map_or(ch, |at| full[at + part]));
@@ -293,7 +327,7 @@ impl TextSelection {
                     cursor += joined;
                 }
             }
-            spaces(end.unwrap_or(left), &mut cursor, &mut characters, &mut starts, &mut end, document);
+            spaces(end.unwrap_or(left), &mut cursor, &mut characters, &mut starts, &mut end, document, &mut letters);
             cursors.insert(leaf, cursor);
             let right = (origin.0 + command.rect.x + command.rect.width).max(end.unwrap_or(left));
             let order = self.order.as_ref().and_then(|o| o.get(&leaf).copied()).unwrap_or(0);
