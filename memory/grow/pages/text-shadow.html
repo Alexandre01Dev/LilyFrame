@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>text shadow</title>
+<!-- The shadow of a line of text changes its blur and its colour, at each frame (memory/grow/README.md). -->
+<style>
+  html, body { margin: 0; background: #fff; overflow: hidden }
+  #a { font: 80px sans-serif; margin: 100px }
+</style>
+<div id="a">Shadow of a word</div>
+<script>
+  let n = 0
+  const step = n => { a.style.textShadow = `0 0 ${(3 + n / 37 % 20).toFixed(3)}px rgb(${n % 255}, 20, 40)` }
+  const go = () => { step(++n); requestAnimationFrame(go) }
+  requestAnimationFrame(go)
+</script>

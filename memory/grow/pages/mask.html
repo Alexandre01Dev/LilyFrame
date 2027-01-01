@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>mask</title>
+<!-- The mask of a box turns, at each frame (memory/grow/README.md). -->
+<style>
+  html, body { margin: 0; background: #fff; overflow: hidden }
+  #a { width: 800px; height: 500px; background: teal }
+</style>
+<div id="a"></div>
+<script>
+  let n = 0
+  const step = n => { a.style.maskImage = `linear-gradient(${(n / 3).toFixed(2)}deg, black, transparent)` }
+  const go = () => { step(++n); requestAnimationFrame(go) }
+  requestAnimationFrame(go)
+</script>

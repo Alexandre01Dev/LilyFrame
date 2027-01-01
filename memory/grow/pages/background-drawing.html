@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>background drawing</title>
+<!-- The drawing behind a box is another, at each frame (memory/grow/README.md). -->
+<style>
+  html, body { margin: 0; background: #fff; overflow: hidden }
+  #a { width: 900px; height: 600px }
+</style>
+<div id="a"></div>
+<script>
+  let n = 0
+  const step = n => { a.style.backgroundImage = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='900' height='600'%3E%3Crect width='${300 + n}' height='300' fill='teal'/%3E%3C/svg%3E")` }
+  const go = () => { step(++n); requestAnimationFrame(go) }
+  requestAnimationFrame(go)
+</script>

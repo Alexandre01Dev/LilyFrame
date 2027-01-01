@@ -38,6 +38,7 @@ The flow of a page: `lilyframe-compiler` turns HTML and CSS into nodes; `lilyfra
 | `src/LilyFrame.UI.Interop` | C#: the batched binding to the Rust core | |
 | `src/LilyFrame.Layout`, `.Style.Native`, `.Style.Core` | C#: the Flexbox oracle, MOSS to native styles, MOSS pages on the Rust core | |
 | `tests/` | C# tests, including the architecture rules | |
+| `memory/grow` | Whether a page that goes on changing holds more and more: [fifteen pages, each with its bounds](../memory/grow/README.md), in FrogLight and in an application | |
 | `examples/`, `scripts/` | Runnable examples, and the scripts that build, test and measure | |
 | `docs/` | The documentation: start at [docs/README.md](README.md) | |
 

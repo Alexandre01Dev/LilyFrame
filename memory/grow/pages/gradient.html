@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>gradient</title>
+<!-- A large linear gradient turns and changes its colour, at each frame (memory/grow/README.md). -->
+<style>
+  html, body { margin: 0; background: #fff; overflow: hidden }
+  #a { width: 1200px; height: 700px }
+</style>
+<div id="a"></div>
+<script>
+  let n = 0
+  const step = n => { a.style.background = `linear-gradient(${(n / 3).toFixed(2)}deg, rgb(${n % 255}, 80, 90), teal)` }
+  const go = () => { step(++n); requestAnimationFrame(go) }
+  requestAnimationFrame(go)
+</script>

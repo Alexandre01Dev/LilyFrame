@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>radial gradient</title>
+<!-- A large radial gradient moves, at each frame (memory/grow/README.md). -->
+<style>
+  html, body { margin: 0; background: #fff; overflow: hidden }
+  #a { width: 1200px; height: 700px }
+</style>
+<div id="a"></div>
+<script>
+  let n = 0
+  const step = n => { a.style.background = `radial-gradient(circle at ${(n / 5 % 100).toFixed(2)}% 40%, rgb(${n % 255}, 80, 90), teal)` }
+  const go = () => { step(++n); requestAnimationFrame(go) }
+  requestAnimationFrame(go)
+</script>

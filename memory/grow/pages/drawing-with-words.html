@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>drawing with words</title>
+<!-- A large drawing that holds words changes its shape, at each frame (memory/grow/README.md). -->
+<style>
+  html, body { margin: 0; background: #fff; overflow: hidden }
+  svg { width: 1200px; height: 700px }
+</style>
+<svg viewBox="0 0 1200 700"><path id="a" fill="teal"/><text x="100" y="600" font-size="60">words</text></svg>
+<script>
+  let n = 0
+  const step = n => a.setAttribute('d', `M0 0H1200V${(50 + n / 7 % 400).toFixed(2)}L0 ${(90 + n / 7 % 400).toFixed(2)}Z`)
+  const go = () => { step(++n); requestAnimationFrame(go) }
+  requestAnimationFrame(go)
+</script>

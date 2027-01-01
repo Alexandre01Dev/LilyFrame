@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>corners and borders</title>
+<!-- A box changes its corners and its dashed border, at each frame (memory/grow/README.md). -->
+<style>
+  html, body { margin: 0; background: #fff; overflow: hidden }
+  #a { width: 600px; height: 400px; margin: 50px; background: teal; border: 12px dashed #333 }
+</style>
+<div id="a"></div>
+<script>
+  let n = 0
+  const step = n => { a.style.borderRadius = `${(n / 9 % 180).toFixed(2)}px`; a.style.borderWidth = `${(4 + n / 11 % 20).toFixed(2)}px` }
+  const go = () => { step(++n); requestAnimationFrame(go) }
+  requestAnimationFrame(go)
+</script>
