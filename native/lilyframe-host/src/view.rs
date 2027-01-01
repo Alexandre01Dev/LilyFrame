@@ -19,6 +19,8 @@ use crate::scroll::{ScrollAnimation, ScrollBehavior};
 use crate::scrollbar::{Geometry, Scrollbar, ScrollbarStyle, Textures};
 use crate::selection::{SelectionStyle, TextSelection};
 
+#[path = "view_gone.rs"]
+mod gone;
 #[path = "view_painted.rs"]
 mod painted;
 #[path = "view_transition.rs"]
@@ -1209,7 +1211,13 @@ pub struct View {
     /// The nodes that showed a picture they did not have before, and in which frame (`let_go_of_older`).
     new_rasters: HashMap<usize, u64>,
     /// The bands made of each node's large gradients: their picture's key, and which (`paint_gradient_bands`).
-    gradient_bands: HashMap<usize, Vec<(String, Vec<u32>)>>,
+    /// (And the last frame that drew it so.)
+    gradient_bands: HashMap<usize, Vec<(String, Vec<u32>, u64)>>,
+    /// The nodes that drew one in the last frame.
+    bands_drawn: Vec<usize>,
+    /// The large gradients workers make, by the nodes that wait for them; the rasters of nodes that went.
+    gradients_waited: gone::Waited,
+    rasters_gone: gone::Gone,
     rasters_pending: bool,
     /// The pictures drawn, kept for the next frame (`view_painted`).
     painted: painted::PaintedPictures,
@@ -1300,6 +1308,44 @@ fn remap_in_place<V>(m: &mut HashMap<usize, V>, place: impl Fn(usize) -> Option<
     }
     let entries: Vec<(usize, V)> = m.drain().filter_map(|(n, v)| place(n).map(|p| (p, v))).collect();
     m.extend(entries);
+}
+
+/// `remap_in_place`, which gives what those that went held.
+fn remap_taking<V>(m: &mut HashMap<usize, V>, place: impl Fn(usize) -> Option<usize>) -> Vec<V> {
+    let mut gone = Vec::new();
+    for (n, v) in std::mem::take(m) {
+        match place(n) {
+            Some(p) => drop(m.insert(p, v)),
+            None => gone.push(v),
+        }
+    }
+    gone
+}
+
+/// The rows of a band of a large gradient (`View::paint_gradient_bands`), and a band's name by its gradient's.
+const BAND_ROWS: u32 = 256;
+
+fn band_name(key: &str, band: u32) -> String {
+    format!("{key}|r{}+{BAND_ROWS}", band * BAND_ROWS)
+}
+
+fn band_pixels(key: &str) -> u64 {
+    named_size(key).map_or(0, |(w, h)| w * h.min(u64::from(BAND_ROWS)))
+}
+
+/// The bands of the nodes that went, as `NodeRasters::take_gone` gives the other rasters.
+fn take_bands(m: &mut HashMap<usize, Vec<(String, Vec<u32>, u64)>>, place: impl Fn(usize) -> Option<usize>) -> Vec<(u64, String, u64)> {
+    let bands = remap_taking(m, place).into_iter().flatten();
+    bands.flat_map(|(key, bands, _)| bands.into_iter().map(move |b| (gone::mark(&band_name(&key, b)), band_name(&key, b), band_pixels(&key)))).collect()
+}
+
+/// The pixels of a raster, `address|WxH|…`, whatever is before its size.
+fn named_size(raster: &str) -> Option<(u64, u64)> {
+    raster.rsplit('|').filter_map(|part| part.split_once('x')).filter_map(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).last()
+}
+
+fn named_pixels(raster: &str) -> u64 {
+    named_size(raster).map_or(0, |(w, h)| w * h)
 }
 
 /// A selection's anchor and focus.
@@ -1683,10 +1729,15 @@ impl View {
             subtrees_version: _, region_nodes: _, anchored: _, anchor_nodes: _, view_anchored: _, anchor_written: _, core_anchors: _, on_paths: _,
             sticky_for: _, sticky_at: _, sticky_boxes: _, sticky_of: _, sticky_offsets: _, iframes: _, iframe_nodes: _, own_fonts: _, fonts_changed: _,
             animations_started: _, clocks_set: _, late_moments: _, motion_stale: _, motion_stale_lays: _, motion_core_transformed: _, frame_step: _,
-            text_corrected: _, shown_rasters: _, twin_rasters: _, new_rasters: _, gradient_bands: _, rasters_pending: _, painted: _, late_svgs: _,
+            text_corrected: _, mut shown_rasters, mut twin_rasters, new_rasters: _, mut gradient_bands, bands_drawn: _, mut gradients_waited, rasters_gone, rasters_pending: _, painted: _, late_svgs: _,
             images_decoding: _, previous: _, adoption: _, window_border: _, apart: _,
         } = old;
         (self.transition, self.rasters_let_go) = (transition, rasters_let_go);
+        // (Their nodes are others now: what the page compiled again shows of them is its own, the rest goes.)
+        self.rasters_gone = rasters_gone;
+        let gone = (shown_rasters.take_gone(|_| None), twin_rasters.take_gone(|_| None), take_bands(&mut gradient_bands, |_| None));
+        self.rasters_went(gone.0.into_iter().chain(gone.1).chain(gone.2), frames);
+        self.gradients_waited = gradients_waited.given_back();
         (self.origin, self.asker, self.sandboxed, self.opens_pages) = (origin, asker, sandboxed, opens_pages);
         self.froglet_worlds = froglet_worlds;
         (self.math_budget, self.math_budget_key) = (math_budget, math_budget_key);
@@ -2462,6 +2513,9 @@ impl View {
             twin_rasters: NodeRasters::default(),
             new_rasters: HashMap::new(),
             gradient_bands: HashMap::new(),
+            bands_drawn: Vec::new(),
+            gradients_waited: Default::default(),
+            rasters_gone: Default::default(),
             rasters_pending: false,
             painted: painted::PaintedPictures::default(),
             late_svgs: HashMap::new(),
@@ -4629,10 +4683,12 @@ impl View {
             None => ElementPlaces::Spliced { splices: change.splices.clone(), added: change.elements_added.clone() },
             Some(_) => ElementPlaces::Whole,
         });
-        remap_in_place(&mut self.shown_rasters.0, &place);
-        remap_in_place(&mut self.twin_rasters.0, &place);
+        // (What those that went showed is given back: no node is left to do it.)
+        let went = (self.shown_rasters.take_gone(&place), self.twin_rasters.take_gone(&place), take_bands(&mut self.gradient_bands, &place));
+        self.rasters_went(went.0.into_iter().chain(went.1).chain(went.2), self.frames);
+        self.gradients_waited.remap(&place);
         remap_in_place(&mut self.new_rasters, &place);
-        remap_in_place(&mut self.gradient_bands, &place);
+        self.bands_drawn.clear();
         remap_in_place(&mut self.late_svgs, &place);
         remap_in_place(self.svg_reaches.get_mut(), &place);
         remap_in_place(&mut self.svg_drawn, &place);
@@ -5618,7 +5674,12 @@ impl View {
 
     fn frame_drawn(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) -> Result<(), CoreError> {
         // (Outside every script's call: their worlds can go now.)
-        self.retired_frames.clear();
+        for mut frame in std::mem::take(&mut self.retired_frames) {
+            if let Some(view) = frame.view.as_mut() {
+                let left = view.take_rasters();
+                self.rasters_went(left, self.frames);
+            }
+        }
         self.late_moments = 0;
         // The textures of the canvases let go (their views gone, those of the frames just dropped too) given back.
         // (Not while a view transition shows what was drawn with them.)
@@ -5628,6 +5689,14 @@ impl View {
                 host.forget_texture(&key);
             }
             for raster in std::mem::take(&mut self.rasters_let_go) {
+                host.forget_image(&raster);
+            }
+            let (shown, twins, bands) = (&self.shown_rasters, &self.twin_rasters, &self.gradient_bands);
+            let marks = || {
+                let bands = bands.values().flatten().flat_map(|(key, bands, _)| bands.iter().map(|&b| gone::mark(&band_name(key, b))));
+                shown.marks().chain(twins.marks()).chain(bands).collect()
+            };
+            for raster in self.rasters_gone.past(self.frames, marks) {
                 host.forget_image(&raster);
             }
         }
@@ -7606,6 +7675,9 @@ impl View {
             // Not made yet: the size it was last drawn at, stretched (`paint_image_list`), and another frame wanted.
             self.rasters_pending = true;
             self.images_decoding |= !gradient;
+            if gradient {
+                self.gradients_waited.ask(n, Some(&key), self.frames);
+            }
             let other = self.shown_rasters.get(n, &tracked).filter(|o| **o != key).cloned();
             texture = other.and_then(|other| host.image(&other, None, shown));
         } else if texture.is_some() && key != address {
@@ -8475,6 +8547,7 @@ impl View {
                 // first was drawn: a box whose size changed by more than a pixel lost its gradient until its worker was
                 // done, a blink at every size of a window being resized.)
                 self.rasters_pending = true;
+                self.gradients_waited.ask(n, Some(&key), self.frames);
                 let other = self.twin_rasters.get(n, &tracked).or_else(|| self.shown_rasters.get(n, &tracked)).filter(|o| **o != key).cloned();
                 texture = other.and_then(|other| host.image(&other, None, shown));
                 // (Nothing of it drawn yet: a small one, made at once, stretched.)
@@ -8499,6 +8572,9 @@ impl View {
                 // time of a decode at each of its sizes, a flash of what is under it.)
                 texture = host.image_meanwhile(&key);
             } else if sized && texture.is_some() {
+                if gradient.is_some() {
+                    self.gradients_waited.ask(n, None, self.frames);
+                }
                 self.show_raster(host, n, &tracked, &key);
             }
             let Some(texture) = texture.filter(|t| t.texture != 0) else {
@@ -8599,7 +8675,7 @@ impl View {
         alpha: u32,
         density: f32,
     ) {
-        const ROWS: u32 = 256;
+        const ROWS: u32 = BAND_ROWS;
         /// Those this far from the window's are kept, for the way back; at rest, the host lets go of what is not drawn.
         const NEAR: u32 = 4;
         // On whole pixels, a row to a row: resampled, each band's edge would mix with its other end's.
@@ -8609,7 +8685,7 @@ impl View {
         let top = row((self.bounds.y - above).max(clip.y)).floor() as u32;
         let bottom = row((self.bounds.y + self.bounds.h + below).min(clip.y + clip.h)).ceil() as u32;
         let shown = if bottom > top { top / ROWS..(bottom - 1) / ROWS + 1 } else { 0..0 };
-        let name = |band: u32| format!("{key}|r{}+{ROWS}", band * ROWS);
+        let name = |band: u32| band_name(key, band);
         let mut late = Vec::new();
         for band in shown.clone() {
             let (first, rows) = (band * ROWS, ROWS.min(ph - band * ROWS));
@@ -8653,17 +8729,21 @@ impl View {
         let of = self.gradient_bands.entry(n).or_default();
         let mut gone = Vec::new();
         // (The bands of its other sizes go with the first of this one.)
-        of.retain(|(k, bands)| {
+        of.retain(|(k, bands, _)| {
             let other = k != key && k.starts_with(address) && k.as_bytes().get(address.len()) == Some(&b'|');
             if other {
-                gone.extend(bands.iter().map(|b| format!("{k}|r{}+{ROWS}", b * ROWS)));
+                gone.extend(bands.iter().map(|&b| band_name(k, b)));
             }
             !other
         });
-        if !of.iter().any(|(k, _)| k == key) {
-            of.push((key.to_owned(), Vec::new()));
+        if !of.iter().any(|(k, ..)| k == key) {
+            of.push((key.to_owned(), Vec::new(), 0));
         }
-        if let Some((_, bands)) = of.iter_mut().find(|(k, _)| k == key) {
+        if self.bands_drawn.last() != Some(&n) {
+            self.bands_drawn.push(n);
+        }
+        if let Some((_, bands, drawn)) = of.iter_mut().find(|(k, ..)| k == key) {
+            *drawn = self.frames;
             bands.extend(shown.start.saturating_sub(1)..(shown.end + 1).min(ph.div_ceil(ROWS)));
             bands.sort_unstable();
             bands.dedup();
@@ -8795,6 +8875,19 @@ impl View {
     /// one was shown, a box of 26 gradients gave back the first 18 of the frame being made: they were drawn white, or as what
     /// their textures had become, and made again at each frame.)
     fn let_go_of_older(&mut self, host: &mut dyn Host) {
+        for key in self.gradients_waited.given_up() {
+            host.raster_unwanted(&key);
+        }
+        // (A node that drew a large gradient by bands, and another in the last frame: those of the one before.)
+        let mut went = Vec::new();
+        for n in std::mem::take(&mut self.bands_drawn) {
+            let Some(of) = self.gradient_bands.get_mut(&n) else { continue };
+            let last = of.iter().map(|o| o.2).max().unwrap_or(0);
+            for (key, bands, _) in of.extract_if(.., |o| o.2 < last) {
+                went.extend(bands.iter().map(|&b| (gone::mark(&band_name(&key, b)), band_name(&key, b), band_pixels(&key))));
+            }
+        }
+        self.rasters_went(went, self.frames);
         for (n, frame) in std::mem::take(&mut self.new_rasters) {
             for (address, raster) in self.shown_rasters.take_past(n, frame) {
                 let twin = self.twin_rasters.remove(n, &address);
@@ -8810,6 +8903,25 @@ impl View {
         if !self.shown_rasters.shows(raster) && !self.twin_rasters.shows(raster) {
             self.let_go_of_raster(host, raster);
         }
+    }
+
+    /// Rasters no node is known to show any more, noted: given back after a frame without them (`gone::Gone`).
+    fn rasters_went(&mut self, rasters: impl IntoIterator<Item = (u64, String, u64)>, frame: u64) {
+        for (mark, name, pixels) in rasters {
+            self.rasters_gone.add(mark, name, pixels, frame);
+        }
+    }
+
+    /// The rasters an iframe's page leaves with its host, which draws the page around it: for that one to give them back.
+    fn take_rasters(&mut self) -> Vec<(u64, String, u64)> {
+        let mut all = self.shown_rasters.take_gone(|_| None);
+        all.extend(self.twin_rasters.take_gone(|_| None));
+        all.extend(take_bands(&mut self.gradient_bands, |_| None));
+        all.extend(self.rasters_gone.take());
+        for view in self.iframes.values_mut().filter_map(|f| f.view.as_mut()) {
+            all.extend(view.take_rasters());
+        }
+        all
     }
 
     /// A raster forgotten, or once the view transition that is on is over: the pictures it keeps may show it.
@@ -10630,6 +10742,8 @@ struct ShownRaster {
     address: String,
     raster: String,
     frame: u64,
+    /// What tells the raster from another (`gone::mark`), read of its name once.
+    mark: u64,
 }
 
 impl NodeRasters {
@@ -10646,11 +10760,16 @@ impl NodeRasters {
         let of = self.0.entry(n).or_default();
         if let Some(at) = of.iter().position(|s| s.address == address) {
             of[at].frame = frame;
-            let before = if of[at].raster == raster { raster.to_owned() } else { std::mem::replace(&mut of[at].raster, raster.to_owned()) };
+            let before = if of[at].raster == raster {
+                raster.to_owned()
+            } else {
+                of[at].mark = gone::mark(raster);
+                std::mem::replace(&mut of[at].raster, raster.to_owned())
+            };
             of[at..].rotate_left(1);
             return Some(before);
         }
-        of.push(ShownRaster { address: address.to_owned(), raster: raster.to_owned(), frame });
+        of.push(ShownRaster { address: address.to_owned(), raster: raster.to_owned(), frame, mark: gone::mark(raster) });
         None
     }
 
@@ -10681,6 +10800,16 @@ impl NodeRasters {
 
     fn shows(&self, raster: &str) -> bool {
         self.0.values().flatten().any(|s| s.raster == raster)
+    }
+
+    fn marks(&self) -> impl Iterator<Item = u64> + '_ {
+        self.0.values().flatten().map(|s| s.mark)
+    }
+
+    /// The nodes are where `place` says: those that went, each raster with its mark and its pixels.
+    fn take_gone(&mut self, place: impl Fn(usize) -> Option<usize>) -> Vec<(u64, String, u64)> {
+        let gone = remap_taking(&mut self.0, place);
+        gone.into_iter().flatten().map(|s| (s.mark, named_pixels(&s.raster), s.raster)).map(|(mark, pixels, raster)| (mark, raster, pixels)).collect()
     }
 }
 

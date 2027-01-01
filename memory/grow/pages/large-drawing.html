@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>large drawing</title>
+<!-- A large drawing changes its shape, at each frame (memory/grow/README.md). -->
+<style>
+  html, body { margin: 0; background: #fff; overflow: hidden }
+  svg { display: block; width: 1200px; height: 720px }
+</style>
+<svg viewBox="0 0 1200 720"><path id="a" fill="#07161B"/></svg>
+<script>
+  let n = 0
+  const step = n => {
+    let d = ''
+    for (let i = 0; i < 6; i++) d += `M${i * 200 - 1} -1h202v${(720 * (.5 + .45 * Math.sin(n / 84 + i * .7))).toFixed(1)}h-202Z`
+    a.setAttribute('d', d)
+  }
+  const go = () => { step(++n); requestAnimationFrame(go) }
+  requestAnimationFrame(go)
+</script>

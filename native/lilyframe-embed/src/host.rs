@@ -14,6 +14,7 @@ use lilyframe_host::view::{Glyph, Host, ImageTexture};
 
 use crate::glyphs::{Faces, MaskKind};
 use crate::paint::{self, Texture};
+use crate::room::Room;
 
 /// Glyphs kept past the frames that drew them.
 const GLYPHS_KEPT: usize = 6000;
@@ -74,6 +75,8 @@ pub struct Drawer {
     colored: HashSet<u32>,
     smooth: bool,
     frame: u64,
+    /// What it holds of pictures, among the application's other pages.
+    pub room: Room,
 }
 
 impl Drawer {
@@ -90,6 +93,7 @@ impl Drawer {
             colored: HashSet::new(),
             smooth: true,
             frame: 0,
+            room: Room::default(),
         }
     }
 
@@ -99,10 +103,22 @@ impl Drawer {
         self.images.begin_frame();
     }
 
-    /// The frame's list is drawn: what it let go is freed.
-    pub fn end_frame(&mut self) {
-        for texture in self.images.take_dropped() {
-            self.textures.remove(texture);
+    /// The frame's list is drawn: what it let go is freed, and what it did not show when the pages hold too much. `shadows` gives
+    /// back those it did not show.
+    pub fn end_frame(&mut self, shadows: impl FnOnce(&mut Drawer)) {
+        self.let_go();
+        let max = self.room.holds(self.textures.bytes() as u64);
+        if max > 0 {
+            let before = self.textures.bytes();
+            let (gone, bytes) = self.images.release_undrawn(max);
+            let (rasters, _) = self.images.release_undrawn_rasters(max.saturating_sub(bytes));
+            for texture in gone.into_iter().chain(rasters) {
+                self.textures.remove(texture);
+            }
+            shadows(self);
+            let now = self.textures.bytes();
+            self.room.gave(before.saturating_sub(now) as u64);
+            self.room.holds(now as u64);
         }
         if self.glyphs.len() > GLYPHS_KEPT {
             let (frame, textures, colored) = (self.frame, &mut self.textures, &mut self.colored);
@@ -115,6 +131,12 @@ impl Drawer {
                 stays
             });
             self.faces.trim();
+        }
+    }
+
+    fn let_go(&mut self) {
+        for texture in self.images.take_dropped() {
+            self.textures.remove(texture);
         }
     }
 
@@ -324,4 +346,40 @@ impl Host for Drawer {
     }
 
     fn text_ahead(&mut self, _font_file: &str, _size: f32, _glyphs: &[core::PaintGlyph], _dx: f32, _smooth: bool) {}
+}
+
+#[cfg(test)]
+mod room_tests {
+    use std::rc::Rc;
+
+    use lilyframe_host::images::ImageStore;
+    use lilyframe_host::view::Host;
+
+    use super::{Clip, Drawer};
+
+    /// A page that shows another picture at each frame, and never says which it is done with: what it holds has an end, and what it
+    /// shows stays.
+    #[test]
+    fn a_page_that_lets_go_of_nothing_holds_no_more_than_its_room() {
+        const ROOM: u64 = 8 << 20;
+        let mut host = Drawer::new(ImageStore::new(Default::default()), 1.0, Rc::new(Clip::default()));
+        host.room.most = Some(ROOM);
+        let one = 256 * 256 * 4;
+        for n in 0..400 {
+            host.begin_frame();
+            let key = format!("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='256' height='256'><rect width='{n}' height='90'/></svg>|256x256|256x256");
+            let shown = host.image(&key, None, (256.0, 256.0)).expect("drawn").texture;
+            host.end_frame(|_| {});
+            assert!(host.textures.get(shown).is_some(), "frame {n}: what it shows stays");
+            assert!(host.textures.bytes() as u64 <= ROOM + one, "frame {n}: {} MB", host.textures.bytes() >> 20);
+        }
+        // All of it shown at once, and too much: it stays.
+        host.begin_frame();
+        let all: Vec<u32> = (0..64).map(|n| {
+            let key = format!("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='256' height='256'><rect width='{n}' height='30'/></svg>|256x256|256x256");
+            host.image(&key, None, (256.0, 256.0)).expect("drawn").texture
+        }).collect();
+        host.end_frame(|_| {});
+        assert!(all.iter().all(|&t| host.textures.get(t).is_some()));
+    }
 }

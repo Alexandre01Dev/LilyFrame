@@ -454,6 +454,24 @@ pub fn default_budget_mb(total_mb: u64) -> u64 {
     }
 }
 
+/// The budget of the pages an application embeds, in MB: this device's default, a Mac's and an iPhone's too (`machine_memory_mb` does not
+/// know theirs); the least there is where the machine's memory is unknown.
+pub fn device_budget_mb() -> u64 {
+    #[cfg(target_vendor = "apple")]
+    let total = {
+        unsafe extern "C" {
+            fn sysctlbyname(name: *const std::ffi::c_char, old: *mut std::ffi::c_void, old_len: *mut usize, new: *const std::ffi::c_void, new_len: usize) -> i32;
+        }
+        let (mut bytes, mut len) = (0u64, size_of::<u64>());
+        // SAFETY: the system's call, which writes at most `len` bytes at `bytes`.
+        let said = unsafe { sysctlbyname(c"hw.memsize".as_ptr(), (&raw mut bytes).cast(), &mut len, std::ptr::null(), 0) };
+        if said == 0 { bytes >> 20 } else { 0 }
+    };
+    #[cfg(not(target_vendor = "apple"))]
+    let total = machine_memory_mb();
+    default_budget_mb(total.max(1))
+}
+
 /// The machine's physical memory in MB (0 when unknown): Windows' GlobalMemoryStatusEx, Linux's and Android's
 /// /proc/meminfo.
 pub fn machine_memory_mb() -> u64 {

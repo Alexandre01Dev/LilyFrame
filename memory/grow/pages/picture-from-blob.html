@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>picture from blob</title>
+<!-- A picture is given another source, a blob: address, and the one before is revoked, at each frame (memory/grow/README.md). -->
+<style>
+  html, body { margin: 0; background: #fff; overflow: hidden }
+  img { width: 600px; height: 400px }
+</style>
+<img id="a">
+<canvas id="c" width="300" height="200" hidden></canvas>
+<script>
+  let n = 0
+  const x = c.getContext('2d')
+  let before
+  const step = n => {
+    x.fillStyle = `rgb(${n % 255}, 90, 120)`; x.fillRect(n % 300, n % 200, 40, 40)
+    c.toBlob(b => {
+      const now = URL.createObjectURL(b)
+      a.src = now
+      if (before) URL.revokeObjectURL(before)
+      before = now
+    })
+  }
+  const go = () => { step(++n); requestAnimationFrame(go) }
+  requestAnimationFrame(go)
+</script>

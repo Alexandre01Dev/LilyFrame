@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>elements</title>
+<!-- Twelve cards, each with a gradient and a shadow, are taken away and made again, at each frame (memory/grow/README.md). -->
+<style>
+  html, body { margin: 0; background: #fff; overflow: hidden }
+  .b { display: inline-block; width: 200px; height: 150px; margin: 5px; border-radius: 20px; box-shadow: 0 4px 20px #0006 }
+</style>
+<div id="a"></div>
+<script>
+  let n = 0
+  const card = (n, i) => `<div class="b" style="background: linear-gradient(${i * 9}deg, hsl(${(n * 3 + i * 20) % 360} 60% 50%), #fff)">${n + i}</div>`
+  const step = n => { a.innerHTML = Array.from({ length: 12 }, (_, i) => card(n, i)).join('') }
+  const go = () => { step(++n); requestAnimationFrame(go) }
+  requestAnimationFrame(go)
+</script>

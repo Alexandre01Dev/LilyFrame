@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>canvas resized</title>
+<!-- A canvas changes its size and is drawn again, at each frame (memory/grow/README.md). -->
+<style>
+  html, body { margin: 0; background: #fff; overflow: hidden }
+  canvas { width: 900px; height: 600px }
+</style>
+<canvas id="c"></canvas>
+<script>
+  let n = 0
+  const step = n => {
+    c.width = 700 + n % 200; c.height = 500 + n % 90
+    const x = c.getContext('2d')
+    x.fillStyle = 'teal'; x.fillRect(n % 300, 90, 300, 200)
+  }
+  const go = () => { step(++n); requestAnimationFrame(go) }
+  requestAnimationFrame(go)
+</script>

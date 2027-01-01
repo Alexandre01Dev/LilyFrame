@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>picture from data</title>
+<!-- A picture is given another source, a data: address, at each frame (memory/grow/README.md). -->
+<style>
+  html, body { margin: 0; background: #fff; overflow: hidden }
+  img { width: 600px; height: 400px }
+</style>
+<img id="a">
+<canvas id="c" width="300" height="200" hidden></canvas>
+<script>
+  let n = 0
+  const x = c.getContext('2d')
+  const step = n => { x.fillStyle = `rgb(${n % 255}, 90, 120)`; x.fillRect(n % 300, n % 200, 40, 40); a.src = c.toDataURL() }
+  const go = () => { step(++n); requestAnimationFrame(go) }
+  requestAnimationFrame(go)
+</script>

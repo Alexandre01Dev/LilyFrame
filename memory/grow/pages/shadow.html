@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>shadow</title>
+<!-- The shadow of a box changes its blur and its colour, at each frame (memory/grow/README.md). -->
+<style>
+  html, body { margin: 0; background: #fff; overflow: hidden }
+  #a { width: 500px; height: 300px; margin: 150px; background: #eee }
+</style>
+<div id="a"></div>
+<script>
+  let n = 0
+  const step = n => { a.style.boxShadow = `0 0 ${(20 + n / 37 % 60).toFixed(3)}px rgb(${n % 255}, 20, 40)` }
+  const go = () => { step(++n); requestAnimationFrame(go) }
+  requestAnimationFrame(go)
+</script>

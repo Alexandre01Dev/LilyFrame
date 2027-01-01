@@ -1,0 +1,17 @@
+{
+  "large-drawing": { "froglight": [150, 40], "embed": [100, 40] },
+  "small-drawing": { "froglight": [140, 40], "embed": [60, 40] },
+  "drawing-with-words": { "froglight": [230, 40], "embed": [100, 40] },
+  "drawing-resized": { "froglight": [200, 40], "embed": [350, 40] },
+  "gradient": { "froglight": [150, 40], "embed": [80, 40] },
+  "radial-gradient": { "froglight": [150, 40], "embed": [80, 40] },
+  "mask": { "froglight": [160, 40], "embed": [90, 40] },
+  "background-drawing": { "froglight": [190, 40], "embed": [90, 40] },
+  "shadow": { "froglight": [180, 40], "embed": [110, 40] },
+  "text-shadow": { "froglight": [150, 40], "embed": [70, 40] },
+  "corners-and-borders": { "froglight": [130, 40], "embed": [60, 40] },
+  "elements": { "froglight": [180, 40], "embed": [100, 40] },
+  "picture-from-data": { "froglight": [200, 40], "embed": [450, 120] },
+  "picture-from-blob": { "froglight": [200, 40], "embed": [450, 120] },
+  "canvas-resized": { "froglight": [150, 40], "embed": [110, 40] }
+}

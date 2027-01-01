@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>drawing resized</title>
+<!-- A drawing changes its size, at each frame (memory/grow/README.md). -->
+<style>
+  html, body { margin: 0; background: #fff; overflow: hidden }
+  svg { width: 900px; height: 600px }
+</style>
+<svg id="a" viewBox="0 0 900 600"><path fill="teal" d="M0 0H900V300L0 500Z"/></svg>
+<script>
+  let n = 0
+  const step = n => { a.style.width = `${600 + n % 400}px`; a.style.height = `${400 + n % 300}px` }
+  const go = () => { step(++n); requestAnimationFrame(go) }
+  requestAnimationFrame(go)
+</script>
