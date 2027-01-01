@@ -132,6 +132,7 @@ impl View {
             let decoding = self.images_decoding;
             let mut list = std::mem::take(&mut self.ahead.list);
             (list.round_shapes, list.cut_shapes, list.fine_shapes, list.round_clips) = (shown.round_shapes, shown.cut_shapes, shown.fine_shapes, shown.round_clips);
+            list.turned_cuts = shown.turned_cuts;
             for &(_, k, rect) in &found {
                 list.clear();
                 // (Not its shadows: they are made as it comes.)

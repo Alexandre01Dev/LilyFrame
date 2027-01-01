@@ -192,6 +192,10 @@ pub trait Host: Textures {
     fn cut_shapes(&self) -> bool {
         false
     }
+    /// Whether it draws them turned too (`DrawList::turned_cuts`). Only with `cut_shapes`; none by default.
+    fn turned_cuts(&self) -> bool {
+        false
+    }
     /// Whether its renderer draws the pixels a shape's edges cover in part (`draw::BETWEEN_PIXELS`).
     fn fine_shapes(&self) -> bool {
         false
@@ -5745,6 +5749,7 @@ impl View {
         }
         list.round_shapes = host.round_shapes();
         list.cut_shapes = list.round_shapes && host.cut_shapes();
+        list.turned_cuts = list.cut_shapes && host.turned_cuts();
         list.fine_shapes = list.round_shapes && host.fine_shapes();
         list.round_clips = host.round_clips();
         list.pixel_scale = if pixel_scale.is_finite() && pixel_scale > 0.0 { pixel_scale } else { 1.0 };

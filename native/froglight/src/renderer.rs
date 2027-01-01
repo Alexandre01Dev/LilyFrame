@@ -2954,7 +2954,9 @@ fn write_shape(v: &mut Vec<f32>, item: &Item, shape: &Shape, scale: f32, band: O
     // margin (as write_quad's).
     let fine = item.thickness >= BETWEEN_PIXELS as f32;
     let sides = if fine { item.thickness - BETWEEN_PIXELS as f32 } else { item.thickness };
-    if item.matrix != 0 || fine {
+    // (Not a slice of a shadow's texture, which lies edge to edge with others that have none: its fill's edges are put out of it.)
+    let slice = item.matrix != 0 && shape.is_cut() && shape.image != 0;
+    if (item.matrix != 0 || fine) && !slice {
         let m = 1.5 * scale;
         (x0, y0, x1, y1) = (x0 - m, y0 - m, x1 + m, y1 + m);
         (u0, v0, u1, v1) = (u0 - m, v0 - m, u1 + m, v1 + m);
@@ -2974,8 +2976,9 @@ fn write_shape(v: &mut Vec<f32>, item: &Item, shape: &Shape, scale: f32, band: O
             map = [su, sv, uv.x + (cx - r.x * scale) * su, uv.y + (cy - r.y * scale) * sv];
         }
         let textured = if shape.image != 0 { 1.0 } else { 0.0 };
+        let past = if slice { 4.0 } else { 0.0 };
         v.extend_from_slice(&[
-            x0, y0, x1, y1, u0, v0, u1, v1, lo, hi, map[0], map[1], map[2], map[3], 0.0, 0.0, half_w, half_h, textured, 12.0,
+            x0, y0, x1, y1, u0, v0, u1, v1, lo, hi, map[0], map[1], map[2], map[3], 0.0, 0.0, half_w + past, half_h + past, textured, 12.0,
             c[0], c[1], c[2], c[3], rx[0], rx[1], rx[2], rx[3], ry[0], ry[1], ry[2], ry[3],
         ]);
         return;

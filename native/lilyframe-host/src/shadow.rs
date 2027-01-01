@@ -480,7 +480,8 @@ fn curve(hole: Rect, (r, ry, corner): Curve) -> [f32; 4] {
 }
 
 /// How a translucent box's corner's square shows its shadow outside the box's curve: one cut shape a piece where the
-/// renderer draws them (no layer at all: a page of five thousand such boxes made ten thousand layers), else a mask of the
+/// renderer draws them (no layer at all: a page of five thousand such boxes made ten thousand layers), turned by a matrix too for the
+/// slices of a texture, `sliced` (nine cards turned by half a degree took the card 3.7 ms of each frame, and the ninth had no mask left), else a mask of the
 /// frame's (`DrawList::take_mask`, the rounded clips' budget), else, past it, the square whole (the shadow under the
 /// box's corner too, as before the curve was left out).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -490,8 +491,9 @@ enum Corner {
     Whole,
 }
 
-fn corner_way(list: &mut DrawList, hole: Rect, part: Rect, c: Curve) -> Corner {
-    if list.cut_shapes && !list.has_matrix() {
+fn corner_way(list: &mut DrawList, hole: Rect, part: Rect, c: Curve, sliced: bool) -> Corner {
+    let turned = list.has_matrix();
+    if list.cut_shapes && (!turned || sliced && list.turned_cuts && list.tilt(list.matrix_now()).is_none()) {
         Corner::Cut(curve(hole, c))
     } else if list.raw_clips.is_none() && !list.reaches(part, 1.0, (1.0, 1.0)) {
         // (Out of sight: no mask of the frame's spent on it. A list to be scrolled as it is may bring it in.)
@@ -599,7 +601,7 @@ pub fn paint_outer_xy(
                 // The rounded shape kept whole, drawn through each part around the box (in a corner's square, outside its
                 // curve only).
                 for &(k, corner) in around_parts(rect, radii, radii_y, grown_by(shape, far)).as_slice() {
-                    let way = corner.map_or(Corner::Whole, |c| corner_way(list, rect, k, c));
+                    let way = corner.map_or(Corner::Whole, |c| corner_way(list, rect, k, c, false));
                     if let Corner::Cut(cut) = way {
                         for &(by, rgba) in &steps {
                             let (at, r, ry) = (grown_by(shape, by), r.map(|v| round_by(v, by)), ry.map(|v| round_by(v, by)));
@@ -665,7 +667,7 @@ pub fn paint_outer_xy(
         nine(list, &t, x, y, target_width, target_height, d, rgba, Some(bands.as_slice()), None);
         for &(part, corner) in parts.as_slice() {
             let Some(c) = corner else { continue };
-            match corner_way(list, rect, part, c) {
+            match corner_way(list, rect, part, c, true) {
                 Corner::Cut(cut) => nine(list, &t, x, y, target_width, target_height, d, rgba, Some(&[part]), Some(cut)),
                 Corner::Masked => {
                     list.push_clip(part);
@@ -1777,6 +1779,31 @@ mod tests {
         blur_boxes(&mut coverage, w, w, sigma, false);
         let worst = coverage.iter().zip(exact_rgba.chunks_exact(4)).map(|(&c, p)| alpha(c).abs_diff(p[3])).max().unwrap();
         assert!(worst <= 3, "{worst}");
+    }
+
+    #[test]
+    fn turned_boxes_have_their_shadows_cut_without_a_mask() {
+        let shadow = Shadow { y: 18.0, rgba: Some(0x0000_0066), ..shadow(40.0) };
+        let boxes = |turned_cuts: bool| {
+            let (mut cache, mut host, mut list) = (Cache::default(), Count(0), DrawList::new());
+            (list.round_shapes, list.cut_shapes, list.turned_cuts) = (true, true, turned_cuts);
+            list.clear();
+            let (sin, cos) = 0.01f32.sin_cos();
+            list.push_matrix([cos, sin, -sin, cos, 0.0, 0.0]);
+            for n in 0..9 {
+                let at = Rect::new(100.0 + 310.0 * (n % 3) as f32, 100.0 + 250.0 * (n / 3) as f32, 290.0, 220.0);
+                paint_outer(&mut cache, &mut host, &mut list, at, [28.0; 4], [28.0; 4], std::slice::from_ref(&shadow), 0xFF, 1.0, true);
+            }
+            list.pop_matrix();
+            let of = |kind: ItemKind| list.items.iter().filter(|i| i.kind == kind).count();
+            assert!(list.items.iter().all(|i| i.matrix != 0), "each turned with its box");
+            (of(ItemKind::LayerBegin), of(ItemKind::Shape))
+        };
+        let (layers, shapes) = boxes(true);
+        assert!(layers == 0 && shapes >= 36, "{layers} layers, {shapes} cut shapes");
+        // A renderer that has them upright alone: masks, as long as there are some.
+        let (layers, shapes) = boxes(false);
+        assert!(layers > 0 && shapes == 0, "{layers} layers, {shapes} cut shapes");
     }
 
     #[test]

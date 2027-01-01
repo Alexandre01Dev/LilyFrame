@@ -1294,6 +1294,11 @@ impl Host for EngineHost<'_> {
         self.e.optional.engine_ui_shader_modes.is_some_and(|modes| unsafe { modes() } >= 13)
     }
 
+    fn turned_cuts(&self) -> bool {
+        // (`renderer::write_shape`.)
+        self.cut_shapes()
+    }
+
     fn fine_shapes(&self) -> bool {
         true
     }

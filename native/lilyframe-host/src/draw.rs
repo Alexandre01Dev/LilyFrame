@@ -255,6 +255,9 @@ pub struct DrawList {
     /// Whether the renderer draws cut shapes too (`Shape::is_cut`, the engine's UI shader mode 12): a translucent box's
     /// shadow is then left out of the box's curve with no mask. Kept when the list is cleared, as `round_shapes`.
     pub cut_shapes: bool,
+    /// Whether it draws the cut slices of a shadow's texture turned by a matrix too, edge to edge as its other slices. Kept when the
+    /// list is cleared, as `round_shapes`.
+    pub turned_cuts: bool,
     /// Whether the renderer draws a shape whose edges fall between two pixels as it is (`oval`), and not to whole ones. Kept
     /// when the list is cleared, as `round_shapes`.
     pub fine_shapes: bool,
@@ -420,6 +423,7 @@ impl DrawList {
             shapes: Vec::new(),
             round_shapes: false,
             cut_shapes: false,
+            turned_cuts: false,
             fine_shapes: false,
             round_clips: false,
             pixel_scale: 1.0,
@@ -1108,6 +1112,7 @@ impl DrawList {
         let mut page = DrawList::new();
         (page.round_shapes, page.cut_shapes, page.fine_shapes, page.round_clips, page.track_owners) =
             (self.round_shapes, self.cut_shapes, self.fine_shapes, self.round_clips, self.track_owners);
+        page.turned_cuts = self.turned_cuts;
         page.item_budget = self.item_budget;
         (page.dash_budget, page.corner_budget, page.mask_budget) = (self.dash_budget, self.corner_budget, self.mask_budget);
         (page.small_mask_budget, page.blur_budget, page.stand_ins) = (self.small_mask_budget, self.blur_budget, self.stand_ins);

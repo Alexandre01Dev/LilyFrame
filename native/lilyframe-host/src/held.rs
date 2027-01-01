@@ -603,6 +603,7 @@ impl View {
         let mut list = DrawList::new();
         list.round_shapes = host.round_shapes();
         list.cut_shapes = list.round_shapes && host.cut_shapes();
+        list.turned_cuts = list.cut_shapes && host.turned_cuts();
         list.fine_shapes = list.round_shapes && host.fine_shapes();
         list.round_clips = host.round_clips();
         list.pixel_scale = self.pixel_ratio;
