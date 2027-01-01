@@ -783,6 +783,8 @@ pub struct View {
     pub(crate) pressed: Option<usize>,
     /// The DOM already applied or cancelled activation for this release.
     pub(crate) dom_release: bool,
+    /// What the user ticked of a page without scripts.
+    pub(crate) ticks: crate::ticks::Ticks,
     pub(crate) clicks: HashMap<usize, u32>,
     // The page's states: where the pointer is in the view, what a press is on, the node found under the pointer.
     pub(crate) states_at: Option<(f32, f32)>,
@@ -1650,7 +1652,7 @@ impl View {
             // What the user is in the middle of: where the window is scrolled to and still going, a gesture, a press, a drag.
             read_again, motion, scrolled_for_frame, bar, hbar, drag_start_x, drag_start_scroll_x, arrow_pressed_x, arrow_repeated_x, drag_start_y, drag_start_scroll,
             arrow_pressed, arrow_repeated, axis_lock, window_scrolled, scrolled_down, precise_phase, stretch, stretch_raw,
-            bounce, momentum_absorbed, last_precise, pinch, window_pointer, pointer_mods, ctrl, swallow_text, dom_release, page_pressed, pointer_lock,
+            bounce, momentum_absorbed, last_precise, pinch, window_pointer, pointer_mods, ctrl, swallow_text, dom_release, ticks, page_pressed, pointer_lock,
             selecting, held, presses, down_at, down_point, drag_point, press_edits, field_selecting, field_presses, field_down_at,
             field_down_point, pointer_left_for_frame, menu_asked, dom_slides, date_part, date_pressed_part, date_text_rgba, date_typing,
             // And on which of its elements: taken already (`let_go`).
@@ -1727,6 +1729,7 @@ impl View {
         (self.arrow_pressed, self.arrow_repeated, self.arrow_pressed_x, self.arrow_repeated_x) = (arrow_pressed, arrow_repeated, arrow_pressed_x, arrow_repeated_x);
         (self.window_pointer, self.pointer_mods, self.ctrl, self.swallow_text) = (window_pointer, pointer_mods, ctrl, swallow_text);
         (self.dom_release, self.page_pressed, self.pointer_left_for_frame, self.dom_slides) = (dom_release, page_pressed, pointer_left_for_frame, dom_slides);
+        self.ticks = ticks;
         self.pointer_lock = pointer_lock;
         (self.selecting, self.held, self.presses, self.press_edits) = (selecting, held, presses, press_edits);
         self.menu_asked = menu_asked;
@@ -1970,6 +1973,13 @@ impl View {
         self.transitions = transitions;
         self.animations_started = true;
         self.adoption = Some(Box::new(Adoption { animations, before, was }));
+    }
+
+    // Whether the first frame of a page compiled again still has to compare a node with what was drawn of it (`adopted`): what
+    // changes it before that frame moves from there, and starts nothing of its own. (Started, it wrote its first values in the
+    // page: compared with them, nothing had changed, its transition ended there and the element stayed at its start.)
+    fn adopts(&self, n: usize) -> bool {
+        self.adoption.as_ref().is_some_and(|a| a.was.contains_key(&n))
     }
 
     // The first frame of a page compiled again, its states applied: the animations carried on and written, then each
@@ -2228,6 +2238,7 @@ impl View {
             hovered: None,
             pressed: None,
             dom_release: false,
+            ticks: Default::default(),
             clicks: HashMap::new(),
             states_at: None,
             states_active: None,
@@ -2583,8 +2594,8 @@ impl View {
         // (Each kept by its node as it comes, `hold_motion`: what follows may give the page another tree, where nodes go by
         // other numbers.)
         let mut any = false;
-        if self.animations.active() || self.animations.due(now) {
-            let moved = self.animations.advance(now, &mut self.page);
+        if self.animations.active() || self.animations.due(now) || self.animations.held_back {
+            let moved = self.advance_animations(now);
             any |= self.hold_motion(moved);
         }
         // What the animations drive, no transition draws (CSS Transitions 1 §3).
@@ -2605,7 +2616,7 @@ impl View {
         // A transition an animation drives ended under it: its end is the animations' own value, written over again.
         if std::mem::take(&mut self.transitions.ended_under_animation) {
             self.animations.rewrite();
-            let moved = self.animations.advance(now, &mut self.page);
+            let moved = self.advance_animations(now);
             any |= self.hold_motion(moved);
         }
         // An element drawn with another visibility is compiled again: the animations' values of this moment written
@@ -2613,7 +2624,7 @@ impl View {
         let shown = self.draw_visibility_wanted();
         if shown {
             self.animations.rewrite();
-            let moved = self.animations.advance(now, &mut self.page);
+            let moved = self.advance_animations(now);
             any |= self.hold_motion(moved);
         }
         // An element given other declarations by an animation (its discrete properties) is compiled again: the same, the
@@ -2621,7 +2632,7 @@ impl View {
         let declared = self.draw_declarations_wanted();
         if declared {
             self.animations.rewrite();
-            let moved = self.animations.advance(now, &mut self.page);
+            let moved = self.advance_animations(now);
             any |= self.hold_motion(moved);
         }
         // A box that gained or lost a group opacity: a stacking context more or less, the paint order planned again.
@@ -2804,6 +2815,21 @@ impl View {
         }
     }
 
+    /// The animations at this moment (`Animations::advance`), those that give what is in an element its colour held while none of
+    /// it is near the window: each of their moments computes all of it again. Asked now and not at the last frame: the colour is
+    /// right in the first picture that shows it.
+    fn advance_animations(&mut self, now: f64) -> Vec<(usize, u32, bool)> {
+        let givers = self.animations.colour_givers();
+        self.animations.out_of_sight = givers.into_iter().filter(|&n| n < self.page.nodes.len() && !self.any_near_window(n)).collect();
+        self.animations.advance(now, &mut self.page)
+    }
+
+    /// Whether the box of a node, or one of those in it, is within a screen of the window (true while none has a box).
+    fn any_near_window(&self, n: usize) -> bool {
+        let mut boxed = (n..=self.page.subtree_end(n)).filter(|&at| self.doc.box_of(at).is_some()).peekable();
+        boxed.peek().is_none() || boxed.any(|at| self.near_window(at))
+    }
+
     /// Whether a node's box, where it is laid out or where its transformation draws it, is within a screen of the window
     /// (true while there is no box yet).
     fn near_window(&self, n: usize) -> bool {
@@ -2840,10 +2866,16 @@ impl View {
                 continue;
             }
             let mut before = c.before;
-            self.intercept_visibility(now, n, &mut before, c.before_visibility);
+            let adopts = self.adopts(n);
+            if !adopts {
+                self.intercept_visibility(now, n, &mut before, c.before_visibility);
+            }
             self.intercept_shadows(now, n, c.before_shadows.as_deref().map(Vec::as_slice));
             self.intercept_outline(now, n, c.before_outline);
             self.intercept_tracks(now, n, c.before_grid.as_deref());
+            if adopts {
+                continue;
+            }
             let c = &crate::page::Changed { before, ..c.clone() };
             // Its group opacity (a state fading it) over its opacity transition.
             if let Some(was) = c.opacity {
@@ -4512,6 +4544,7 @@ impl View {
             .records
             .iter()
             .filter_map(|&(n, _)| change.was(n).map(|o| (n, o)))
+            .filter(|&(_, o)| !self.adopts(o))
             .filter_map(|(n, o)| {
                 let node = self.page.nodes.get(o)?;
                 let mut values = crate::motion::Values::of(&node.style, node.text_style.rgba);
@@ -4675,8 +4708,8 @@ impl View {
         let declared = self.intercept_declared() && !self.transitions.still;
         self.cursor_generation = self.cursor_generation.wrapping_add(1);
         // A state giving an element animations or taking them away (CSS Animations 1 §3): the new ones started, those
-        // still listed carried on, the others cancelled (before the first frame, the page's are all started then).
-        if self.animations_started {
+        // still listed carried on, the others cancelled (before the first frame, the page's are all started then, or carried on).
+        if self.animations_started && self.adoption.is_none() {
             let now = self.motion_now();
             for c in changes.iter().filter(|c| c.animations) {
                 let list = self.page.nodes[c.node].motion.as_ref().and_then(|m| m.animations.clone());

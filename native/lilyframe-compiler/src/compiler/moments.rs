@@ -330,6 +330,14 @@ impl Compilation {
         names
     }
 
+    /// The colour of the text (`field`'s) where these keyframes give one and something in the element may inherit it: its host
+    /// would move the element's own texts alone. By declarations, what is in the element is computed again with it.
+    pub(super) fn colour_handed_down(&self, of: &Animated, keys: &[Key]) -> u32 {
+        let given = keys.iter().flat_map(|k| &k.2).any(|d| d.property == "color");
+        let holds = || self.dom.elements(of.element).next().is_some() || self.pseudo_of.get(&of.element).is_some_and(|p| p.iter().next().is_some());
+        if given && of.pseudo.is_none() && holds() { field::TEXT_RGBA } else { field::NONE }
+    }
+
     /// The colours of an animation's keyframes its host does not move by itself (`field`'s): it mixes those of the old
     /// notations, and has one for the whole of a solid border.
     pub(super) fn colours_apart(&mut self, before: &Computed, parent: &Computed, is_root: bool, keys: &[Key]) -> u32 {

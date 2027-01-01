@@ -2714,6 +2714,7 @@ fn wake_page(
     let size = (view.bounds.w as f64, view.bounds.h as f64);
     let mut scripts = lilyframe_host::scripts::Scripts::start_with_preload(&mut world, view, &dom, &[], size, live, "", grants.clone(), None);
     world.set_budget(lilyframe_host::scripts::ENTRY_MS);
+    scripts.tell_ticks(&mut world, view);
     // (Loaded and laid out, as the page its user sees: the input finds what it is over, and what it does comes after the
     // page's own start.)
     scripts.frame(&mut world, view);

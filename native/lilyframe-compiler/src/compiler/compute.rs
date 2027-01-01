@@ -2412,8 +2412,14 @@ impl Compilation {
             let at = ordered.iter().position(|d| d.important).unwrap_or(ordered.len());
             ordered.splice(at..at, animated.iter().cloned().map(Rc::new));
         }
-        // Its transitions': over all of them.
-        ordered.extend(self.moving_over.get(&(element, 0)).into_iter().flatten().cloned().map(Rc::new));
+        // Its transitions': over all of them. (The colour they give it now is not one of its own: where it declares none, it goes on
+        // following its parent's.)
+        let over = self.moving_over.get(&(element, 0));
+        let follows = over.is_some_and(|over| over.iter().any(|d| d.property == "color"))
+            && ordered.iter().rev().find(|d| matches!(&*d.property, "color" | "all")).is_none_or(|d| {
+                ["inherit", "unset", "currentcolor", "revert", "revert-layer"].iter().any(|word| d.value.trim().eq_ignore_ascii_case(word))
+            });
+        ordered.extend(over.into_iter().flatten().cloned().map(Rc::new));
         let list = self.expand_shared(ordered, sink);
         let before = is_root_element.then(|| (c.clone(), std::mem::take(&mut self.uses_viewport)));
         if before.is_some() {
@@ -2431,6 +2437,9 @@ impl Compilation {
                 self.apply_declarations(&mut c, parent, &list, sink, not_drawn, is_root_element);
             }
             self.uses_viewport |= used;
+        }
+        if follows {
+            c.color_moves = parent.color_moved_by();
         }
         if let Some(declared) = self.content_declared.take() {
             c.content_image = self.element_image(&declared, &list, &c);

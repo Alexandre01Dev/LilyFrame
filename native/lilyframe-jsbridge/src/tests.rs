@@ -7366,6 +7366,8 @@ mod canvas_draw;
 mod canvas_svg;
 
 // Pointer Lock (src/dom/js/09-host.js).
+#[path = "tests_ticked.rs"]
+mod ticked;
 #[path = "tests_hidden_page.rs"]
 mod hidden_page;
 // DOMMatrix, DOMQuad, SVG's numbers (0861-geometry.js, 0862-svg-geometry.js).

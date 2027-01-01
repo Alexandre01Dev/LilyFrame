@@ -951,7 +951,7 @@ impl Compilation {
             let Some(c) = self.computed.remove(&e) else { continue };
             self.taken.keep(e, c.takes);
             // (Of one that moves and holds no text, no box says its text's colour.)
-            if c.motion.as_ref().is_some_and(|m| m.transition_durations.is_some()) && self.dom[e].children.is_empty() {
+            if (c.color_moves.is_some() || c.motion.as_ref().is_some_and(|m| m.transition_durations.is_some())) && self.dom[e].children.is_empty() {
                 self.untold_colours.insert(e, c.color);
             }
             let parent = self.dom[e].parent.and_then(|p| self.computed.get(&p));
@@ -1431,6 +1431,7 @@ fn inherits_but_custom(a: &Computed, b: &Computed) -> bool {
         && (a.math_depth, a.math_compact, a.math_shift_compact) == (b.math_depth, b.math_compact, b.math_shift_compact)
         && a.lang == b.lang
         && a.color_canvas_text == b.color_canvas_text
+        && a.color_moved_by() == b.color_moved_by()
         && a.collapsed == b.collapsed
         && a.text_fill_color == b.text_fill_color
         && in_text_clip(a) == in_text_clip(b)

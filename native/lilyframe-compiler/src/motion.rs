@@ -37,6 +37,9 @@ pub fn top_level(value: &str, separator: char) -> Vec<&str> {
 /// (a page cannot write one with a space).
 pub const BORDER_OF_TEXT: &str = "border-color of color";
 pub const FILL_OF_TEXT: &str = "background-color of color";
+/// What the colour of a text moves by where its element inherits it: the transition that moves its parent's. It is the parent's
+/// to be told to scripts.
+pub const TEXT_OF_PARENT: &str = "color of parent";
 const JUST_NOW: &str = " just now";
 
 /// One transition of an element (CSS Transitions 1 §2): a property, its duration and delay in milliseconds, its timing
@@ -104,7 +107,7 @@ impl TransitionSpec {
     /// (Chromium 152: `currentcolor` stays one, and only `color` has events), it goes with the text's, or at once when that
     /// has none. `follows`: BORDER_OF_TEXT, FILL_OF_TEXT.
     pub fn following(specs: &mut Vec<TransitionSpec>, follows: &'static str) {
-        let of_text = specs.iter().rev().find(|s| s.covers("color"));
+        let of_text = specs.iter().rev().find(|s| s.covers("color") || s.property == TEXT_OF_PARENT);
         let (duration, delay, easing) = of_text.map_or_else(|| (0.0, 0.0, Easing::linear()), |s| (s.duration, s.delay, s.easing.clone()));
         specs.push(TransitionSpec { property: follows.to_string(), duration, delay, easing });
     }
@@ -123,6 +126,11 @@ impl TransitionSpec {
                 spec.property.push_str(JUST_NOW);
             }
         }
+    }
+
+    /// Whether it moves an inherited colour, or what is drawn in the text's, and nothing the element's own rules name.
+    pub fn is_of_a_colour_inherited(&self) -> bool {
+        [TEXT_OF_PARENT, BORDER_OF_TEXT, FILL_OF_TEXT].contains(&&*self.property)
     }
 
     /// Whether this transition is for a CSS property (by its name, or `all`).

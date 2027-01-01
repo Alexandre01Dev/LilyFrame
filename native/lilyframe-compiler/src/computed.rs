@@ -712,6 +712,9 @@ pub struct Computed {
     /// `color` is CanvasText, its initial value (inherited with it): resolved against the root's used colour scheme, black
     /// for light and white for dark, as Chromium's; false once a rule gives a colour.
     pub color_canvas_text: bool,
+    /// What moves the colour it inherits, inherited with it: the transition of its parent's, or the one that moves that one. None
+    /// once a rule gives a colour of its own, which changes at once.
+    pub color_moves: Option<Rc<crate::motion::TransitionSpec>>,
     /// Which of its colours are not of the old notations (`wide`): what moves them mixes them in Oklab.
     pub wide: u8,
     pub border_style_top: Atom,
@@ -1202,6 +1205,7 @@ impl Computed {
             accent_color: None,
             color_scheme: 0,
             color_canvas_text: true,
+            color_moves: None,
             wide: 0,
             text_overflow_ellipsis: false,
             column_gap_normal: true,
@@ -1223,6 +1227,16 @@ impl Computed {
     }
 
     /// The initial values, with the inherited ones (and custom properties) taken from `parent`.
+    /// The transition that moves its colour: its own, or its parent's where it inherits it.
+    pub fn color_moved_by(&self) -> Option<Rc<crate::motion::TransitionSpec>> {
+        let timed = self.motion.as_deref().filter(|m| m.transition_durations.is_some() || m.transition_delays.is_some());
+        let own = timed.and_then(|m| {
+            let lists = [&m.transition_properties, &m.transition_durations, &m.transition_easings, &m.transition_delays].map(Option::as_deref);
+            crate::motion::TransitionSpec::of(lists[0], lists[1], lists[2], lists[3])?.into_iter().rev().find(|s| s.covers("color"))
+        });
+        own.map(Rc::new).or_else(|| self.color_moves.clone())
+    }
+
     pub fn inherit(parent: &Computed) -> Computed {
         let mut c = Computed::initial();
         c.zoom = parent.zoom;
@@ -1253,6 +1267,7 @@ impl Computed {
         c.custom = parent.custom.clone();
         c.color = parent.color;
         c.color_canvas_text = parent.color_canvas_text;
+        c.color_moves = parent.color_moved_by();
         c.wide = parent.wide & wide::TEXT;
         c.visible = parent.visible;
         c.collapsed = parent.collapsed;

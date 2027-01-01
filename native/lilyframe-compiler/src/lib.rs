@@ -53,6 +53,7 @@ pub mod old_names;
 pub mod pattern;
 pub mod picker;
 pub mod prepared;
+pub mod press;
 pub mod quirks;
 pub mod random;
 pub mod record;

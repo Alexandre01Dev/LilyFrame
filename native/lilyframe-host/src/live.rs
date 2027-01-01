@@ -447,6 +447,45 @@ impl LiveStates {
         self.restyled(before, patched)
     }
 
+    /// Whether the page's copy of its DOM has all of it: no part asleep, held out or still to be compiled.
+    pub(crate) fn holds_all(&self) -> bool {
+        self.deferred.is_none() && self.asleep.is_empty() && self.held.is_empty()
+    }
+
+    /// The element drawn at a node of the page (its place), or the nearest around it: a text's, a pseudo-element's.
+    pub(crate) fn element_at(&self, place: usize) -> Option<ElementId> {
+        let node = *self.at.nodes.get(place)?;
+        std::iter::successors(Some(node), |&n| self.page.tree[n].parent).find_map(|n| self.page.element_of_node(n))
+    }
+
+    /// A checkbox ticked or a radio button chosen by the user of a page without scripts, in the page's own DOM: each
+    /// control whose tick changed, and what that did in the page's places as `restructure_dom` says it (Err: the page must
+    /// be compiled again). None: nothing changes.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn tick(&mut self, control: ElementId) -> Option<(Vec<(ElementId, bool)>, Result<DomRestructured, &'static str>)> {
+        use lilyframe_compiler::selector::STATES;
+        self.resume().ok()?;
+        let changed = lilyframe_compiler::press::ticked(&self.page.dom, control);
+        if changed.is_empty() {
+            return None;
+        }
+        let mut changes = DomChanges::default();
+        for &(e, on) in &changed {
+            changes.attributes.insert(e);
+            changes.note_previous(e, "checked", self.page.dom[e].attr("checked"));
+            crate::ticks::set_tick(&mut self.page.dom[e], on);
+        }
+        // (`:user-valid`, `:user-invalid`.)
+        if !self.page.dom[control].has_attr(STATES) {
+            changes.note_previous(control, STATES, None);
+            self.page.dom[control].set_attr(STATES, "user".to_owned());
+        }
+        let shown = self.page.restructure(&changes).and_then(|r| {
+            if self.patches_in_place(&r) { self.patched_in_place(&r) } else { self.retree(r.remap.as_deref(), &r.patched).map(DomRestructured::Tree) }
+        });
+        Some((changed, shown))
+    }
+
     /// The page after its scripts changed its DOM (`dom`, the site's as it is now; `touched`, the elements the records
     /// changed; `changes`, what changed): its copy of the DOM brought up to date, the changes compiled into its tree in
     /// place (`CompiledPage::restructure`), and what that did in the page's places. Err (why) when it cannot be done in
@@ -1662,6 +1701,8 @@ pub struct Reopen {
     acting: HashSet<i32>,
     /// The page's elements by node (their ids as the DOM numbers them, the same at each reading).
     node_element: HashMap<usize, i32>,
+    /// It has declarative shadow roots: its states' DOM is its flat tree, not its file's.
+    shadows: bool,
     /// How many times the page was compiled again.
     pub compiles: u32,
 }
@@ -1674,6 +1715,7 @@ impl Reopen {
             compiled: None,
             acting: HashSet::new(),
             node_element: HashMap::new(),
+            shadows: dom.document.contains("\"shadowrootmode\""),
             compiles: 0,
         };
         opened.read(dom);
@@ -1694,6 +1736,7 @@ impl Reopen {
 
     /// The frame's turn: the page compiled again when a resize asked for it.
     pub fn frame(&mut self, view: &mut crate::view::View) {
+        view.ticks.itself = !self.shadows && self.compiled.is_none();
         if !view.recompile_wanted || self.compiled.is_some() {
             return;
         }
@@ -1714,7 +1757,15 @@ impl Reopen {
         let mut site = LiveSite::open(&self.folder, &self.page, view.bounds.w as f64, view.bounds.h as f64)?;
         site.set_titlebar_area(area);
         site.share_math_budget(view.math_budget.clone(), view.math_budget_key);
-        let dom = recompile_into(&mut site, view, &self.node_element)?;
+        // (Where its elements are now: a state or a tick may have given the page another tree since it was read.)
+        if let Some(states) = view.page.live().filter(|_| !self.shadows) {
+            self.node_element = states.element_places().into_iter().filter_map(|(e, n)| Some((n, site.js_id(e)?))).collect();
+        }
+        view.ticks.give(&mut site);
+        let mut dom = recompile_into(&mut site, view, &self.node_element)?;
+        if let Some(d) = dom.as_mut().filter(|_| !view.ticks.is_empty()) {
+            d.document = site.tree_json(&view.ticks.taken_back(site.dom()), DOCUMENT);
+        }
         self.compiles += 1;
         Ok((dom, site))
     }
@@ -1726,6 +1777,9 @@ impl Reopen {
         use crate::session::Input;
         if self.acting.is_empty() {
             return false;
+        }
+        if let Some(wakes) = self.wakes_shown(view, input) {
+            return wakes;
         }
         match *input {
             Input::Button(PointerKind::Down, at, ..) => {
@@ -1741,10 +1795,49 @@ impl Reopen {
         }
     }
 
-    /// What its scripts' world starts from: its DOM and its site, read again and shown as it was.
+    /// `wakes`, where the page itself knows what a press or a key does (`View::press_at`): a box is ticked and its rules
+    /// follow without that world, and what nobody listens to asks for none.
+    fn wakes_shown(&self, view: &mut crate::view::View, input: &crate::session::Input) -> Option<bool> {
+        use crate::input::{PointerKind, keys};
+        use crate::session::Input;
+        use lilyframe_compiler::press::Press;
+        view.ticks.itself = !self.shadows && self.compiled.is_none();
+        match *input {
+            Input::Button(PointerKind::Down, at, ..) => {
+                view.doc.settle();
+                let at = view.page_point(at.0, at.1);
+                Some(view.press_at(view.node_at(at.0, at.1)?)? == Press::Document)
+            }
+            Input::Key(key, action, ..) if action != keys::RELEASE && key != keys::TAB => {
+                let does = view.key_at(view.doc.focused().0?)?;
+                // (Enter sends the form of a field, the arrows choose among the radio buttons of a group.)
+                let more = matches!(key, keys::ENTER | keys::KP_ENTER | keys::LEFT | keys::RIGHT | keys::UP | keys::DOWN);
+                Some(does == Press::Document || more && matches!(does, Press::Tick(_)))
+            }
+            Input::Text(_) => Some(view.key_at(view.doc.focused().0?)? == Press::Document),
+            _ => None,
+        }
+    }
+
+    /// What its scripts' world starts from: its DOM and its site. The page stays the one shown, its nodes, its animations
+    /// and its scroll with it; only one whose DOM is not all here is read again and compiled.
     pub fn wake(mut self, view: &mut crate::view::View) -> Result<(crate::scripts::Dom, Option<LiveSite>), String> {
+        view.ticks.itself = false;
         if let Some(dom) = self.compiled.take() {
             return Ok((dom, None));
+        }
+        if !self.shadows
+            && !view.recompile_wanted
+            && let Some(states) = view.page.live().filter(|states| states.holds_all())
+        {
+            let mut site = LiveSite::shown(&self.folder, &self.page, states, view.bounds.w as f64, view.bounds.h as f64)?;
+            site.set_titlebar_area(view.app_window.as_ref().and_then(|a| a.titlebar_area()));
+            site.share_math_budget(view.math_budget.clone(), view.math_budget_key);
+            site.set_gutters(&view.options.scrollbar);
+            let dom = site.dom_shown(states, &view.ticks);
+            // (The places the scripts' side would follow are these, as they are now.)
+            view.pending_element_places = None;
+            return Ok((dom, Some(site)));
         }
         let (dom, site) = self.compile(view)?;
         Ok((dom.ok_or("the page read again has no DOM")?, Some(site)))
@@ -1999,12 +2092,30 @@ impl LiveSite {
     /// Reads the page `page` of the site in `folder` for a window of `width` by `height`.
     pub fn open(folder: &str, page: &str, width: f64, height: f64) -> Result<LiveSite, String> {
         // A page with a query or a fragment (`workbench.html?folder=...`): its file, and its address with them.
+        LiveSite::open_with(folder, page, width, height, |root, page, file, options| {
+            crate::prepared::page_document(root, page, options.xhtml, options.scripting, || read_document(root, file))
+        })
+    }
+
+    /// The site of a page shown already, its DOM the one its states keep (`LiveStates::holds_all`): neither its file read
+    /// again nor its page compiled, and what its scripts change is compiled into the page as it is.
+    fn shown(folder: &str, page: &str, states: &LiveStates, width: f64, height: f64) -> Result<LiveSite, String> {
+        let mut live = LiveSite::open_with(folder, page, width, height, |_, _, _, _| Ok(states.page.dom.clone()))?;
+        (live.epoch, live.compiles) = (states.epoch, 1);
+        Ok(live)
+    }
+
+    fn open_with(
+        folder: &str,
+        page: &str,
+        width: f64,
+        height: f64,
+        read: impl FnOnce(&str, &str, &str, &CompileOptions) -> Result<Dom, String>,
+    ) -> Result<LiveSite, String> {
         let (page, rest) = page.find(['?', '#']).map_or((page, ""), |i| page.split_at(i));
         let (options, file) = site_options(folder, page, desktop_options(width, height));
         let root = lilyframe_compiler::site::full_path(folder);
-        let dom = crate::prepared::page_document(&root, page, options.xhtml, options.scripting, || {
-            read_document(&root, &file)
-        })?;
+        let dom = read(&root, page, &file, &options)?;
         let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
         let href = page_href(&file, rest);
         Ok(LiveSite::from_dom(options, root, directory, href, dom, None, width, height))
@@ -3376,6 +3487,22 @@ impl LiveSite {
             self.dom.insert_before(made, child, None);
         }
         made
+    }
+
+    /// A control ticked by the user of a page without scripts, before it is compiled again (`Ticks::give`).
+    pub(crate) fn tick(&mut self, e: ElementId, on: bool, by_user: bool) {
+        crate::ticks::set_tick(self.dom.el(e), on);
+        if by_user {
+            self.dom.el(e).set_attr(lilyframe_compiler::selector::STATES, "user".to_owned());
+        }
+    }
+
+    /// The DOM its scripts start from, of a page without scripts shown already: its elements where `states` have them, its
+    /// attributes as its file has them, not as its user's ticks left them (`Scripts::tell_ticks` says those).
+    fn dom_shown(&self, states: &LiveStates, ticks: &crate::ticks::Ticks) -> crate::scripts::Dom {
+        let mut map: Vec<(i32, i32)> = states.element_places().into_iter().filter_map(|(e, n)| Some((self.js_id(e)?, n as i32))).collect();
+        map.sort_unstable();
+        crate::scripts::Dom { href: self.href.clone(), document: self.tree_json(&ticks.taken_back(self.dom()), DOCUMENT), map, sources: HashMap::new() }
     }
 
     /// The DOM element the JS bridge knows by `id`.

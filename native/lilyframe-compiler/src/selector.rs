@@ -1984,7 +1984,7 @@ pub(crate) fn disabled(dom: &Dom, element: ElementId) -> bool {
     false
 }
 
-fn input_kind(e: &crate::html::Element) -> String {
+pub(crate) fn input_kind(e: &crate::html::Element) -> String {
     e.attr("type").unwrap_or("text").trim().to_ascii_lowercase()
 }
 

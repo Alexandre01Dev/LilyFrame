@@ -159,7 +159,12 @@ fn a_page_without_a_script_answers_its_user() {
     ] {
         let (text, red) = ran(name, &steps).unwrap();
         assert!(red >= 2000, "{name}: {red} pixels: {text}");
+        // (A box is ticked by the page itself.)
+        assert_eq!(text.contains("scripts: a world made"), name != "label", "{name}: {text}");
     }
+    // The world made for the `details` leaves what was ticked before it.
+    let (text, red) = ran("both", &["--click", "40,160", "--click", "40,60"]).unwrap();
+    assert!(red >= 4500 && text.contains("scripts: a world made"), "both: {red} pixels: {text}");
     let (text, _) = ran("fragment", &["--click", "20,310"]).unwrap();
     assert!(!text.contains("captured scrolled 0.0"), "{text}");
 }

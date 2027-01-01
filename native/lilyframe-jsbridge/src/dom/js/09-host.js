@@ -3525,6 +3525,15 @@
       queueTask(() => { fireEvent(G, new Event('resize')); fireEvent(visualViewportObject, new Event('resize')); });
     },
     __lily_window(text) { applyWindowState(JSON.parse(text), false); return ''; },
+    // What the user ticked before this world was made (a page without scripts ticks its boxes itself): `id tick pressed`.
+    __lily_ticked(text) {
+      for (const one of text.split(',')) {
+        const [host, on, pressed] = one.split(' ').map(Number), id = N.byHostId(host);
+        if (!id) continue;
+        setCheckedness(id, on === 1, true);
+        if (pressed) changedByUser(id);
+      }
+    },
     __lily_visibility(text) {
       const hidden = text === 'hidden';
       if (hidden === pageHidden) return;
