@@ -1,4 +1,4 @@
-// from: ca75b209
+// from: e1ac8970
 include std.dom;
 import site.{Page, Lead, Run, Example, Code, Xref};
 
@@ -6,14 +6,14 @@ export fun App(): Node {
     return <Page>
         <Lead>Un paquet est un dossier de Froglet que votre projet ajoute par son nom : des écrans qui ont une adresse, la charpente d’une application entière, des panneaux ou de la 3D.</Lead>
         <h2>Ajouter un paquet depuis GitHub</h2>
-        <p>Avec Git installé, vérifiez que <code>frog help add</code> indique la syntaxe <code>github:owner/repo[/folder]</code>. Dans un projet sans dépendance LilyFrame, choisissez les lignes utiles. La commande courte installe le cœur et demande l’accès au réseau dans un terminal.</p>
+        <p>Avec Froglet 0.0.2-c et Git, vous pouvez installer un paquet directement depuis GitHub. Vérifiez que <code>frog help add</code> indique la syntaxe <code>github:owner/repo[/folder]</code>. Dans un projet sans dépendance LilyFrame, choisissez les lignes utiles. La commande courte installe le cœur et demande l’accès au réseau dans un terminal.</p>
         <Run command={"frog add github:Alexandre01Dev/LilyFrame\nfrog add github:Alexandre01Dev/LilyFrame/packages/lily.app --allow-capability fs\nfrog add github:Alexandre01Dev/LilyFrame/packages/lily.router\nfrog add github:Alexandre01Dev/LilyFrame/packages/lily.workspace"}/>
         <p>Pour la mise en cache, les formulaires ou le rendu côté serveur, ces modules s’installent séparément sans permission supplémentaire.</p>
         <Run command={"frog add github:Alexandre01Dev/LilyFrame/packages/lilyframe.cache\nfrog add github:Alexandre01Dev/LilyFrame/packages/lilyframe.forms\nfrog add github:Alexandre01Dev/LilyFrame/packages/lilyframe.ssr"}/>
         <p>Pour un script, après examen du code, utilisez <code>frog add github:Alexandre01Dev/LilyFrame --allow-capability net</code>. Le générateur <code>lily.app</code> demande l’accès aux fichiers. Le routeur et les panneaux ne demandent aucun droit supplémentaire.</p>
         <p>Conservez <code>vendor/</code>, <code>project.pad</code> et <code>frog.lock</code> ensemble dans votre dépôt. <code>frog list</code> affiche les paquets installés. <code>frog install --frozen</code> vérifie le verrou avec les dossiers présents.</p>
         <p>Pour passer par le registre public, vérifiez <code>frog repositories</code> puis lancez <code>frog add lily.router</code> à la place de la commande GitHub du routeur.</p>
-        <h2>Avec Froglet 0.0.2 ou des dépendances locales</h2>
+        <h2>Utiliser les exemples avec une copie locale de LilyFrame</h2>
         <p>Ces exemples lisent les paquets dans <code>../LilyFrame/packages</code>. Le kit FrogLight ne les contient pas. Si vous n’avez pas encore la version correspondante de LilyFrame, récupérez-la depuis le dossier parent de votre projet.</p>
         <Run command="git clone https://github.com/Alexandre01Dev/LilyFrame.git LilyFrame"/>
         <Example id="packages/router"/>

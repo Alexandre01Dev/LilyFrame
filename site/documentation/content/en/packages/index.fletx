@@ -5,14 +5,14 @@ export fun App(): Node {
     return <Page>
         <Lead>A package is a folder of Froglet that your project adds by name: screens with addresses, the frame of a whole application, panels, or 3D.</Lead>
         <h2>Add a package from GitHub</h2>
-        <p>With Git installed, check that <code>frog help add</code> lists <code>github:owner/repo[/folder]</code>. In a project without LilyFrame dependencies, choose the lines you need. The short command installs the core and prompts for network access in a terminal.</p>
+        <p>With Froglet 0.0.2-c and Git, you can install a package directly from GitHub. Check that <code>frog help add</code> lists <code>github:owner/repo[/folder]</code>. In a project without LilyFrame dependencies, choose the lines you need. The short command installs the core and prompts for network access in a terminal.</p>
         <Run command={"frog add github:Alexandre01Dev/LilyFrame\nfrog add github:Alexandre01Dev/LilyFrame/packages/lily.app --allow-capability fs\nfrog add github:Alexandre01Dev/LilyFrame/packages/lily.router\nfrog add github:Alexandre01Dev/LilyFrame/packages/lily.workspace"}/>
         <p>For caching, forms or server-side rendering, install these modules separately. They need no extra permissions.</p>
         <Run command={"frog add github:Alexandre01Dev/LilyFrame/packages/lilyframe.cache\nfrog add github:Alexandre01Dev/LilyFrame/packages/lilyframe.forms\nfrog add github:Alexandre01Dev/LilyFrame/packages/lilyframe.ssr"}/>
         <p>For a script, after reviewing the code, use <code>frog add github:Alexandre01Dev/LilyFrame --allow-capability net</code>. The <code>lily.app</code> generator needs file access. Routing and panels need no extra permissions.</p>
         <p>Commit <code>vendor/</code>, <code>project.pad</code> and <code>frog.lock</code> together. <code>frog list</code> shows installed packages. <code>frog install --frozen</code> checks the lock against the folders on disk.</p>
         <p>For the public registry, check <code>frog repositories</code> and use <code>frog add lily.router</code> in place of the GitHub router command.</p>
-        <h2>With Froglet 0.0.2 or local dependencies</h2>
+        <h2>Run the examples with a local copy of LilyFrame</h2>
         <p>These examples read local packages from <code>../LilyFrame/packages</code>. The FrogLight kit does not include them. From the parent of your project, get a matching copy of LilyFrame if you do not already have one.</p>
         <Run command="git clone https://github.com/Alexandre01Dev/LilyFrame.git LilyFrame"/>
         <Example id="packages/router"/>

@@ -4,7 +4,7 @@ import site.{Page, Lead, Run, Example, Excerpt, Xref};
 export fun App(): Node {
     return <Page>
         <Lead><code>lily.app</code> gives you the frame of an application: one workspace that never changes page, windows above it, roles, two languages and a theme from one colour.</Lead>
-        <p>In your own project with a version of Froglet that accepts GitHub paths, review the generator permissions and add it directly. The Notes example below already declares a local dependency. Use only the local procedure for that example.</p>
+        <p>With Froglet 0.0.2-c, you can add the generator to your project from GitHub. Review the requested permissions before running the command. The Notes example below already declares a local dependency. Use only the local procedure for that example.</p>
         <Run command={"frog add github:Alexandre01Dev/LilyFrame/packages/lily.app --allow-capability fs"}/>
         <p>Put the <Xref page="packages/index">LilyFrame repository</Xref> beside <code>notes</code>. Check that <code>../LilyFrame/packages/lily.app</code> exists before installing. The FrogLight kit alone does not include it.</p>
         <Example id="packages/app"/>
@@ -24,7 +24,7 @@ export fun App(): Node {
         <p>The generator is <code>lily.app</code>’s own command. This file of your project runs it:</p>
         <Excerpt id="packages/app" file="tools/lily.flet"/>
         <p>Run these commands from <code>notes</code>. Continue only when <code>src/gen</code> contains the generated files.</p>
-        <p>Review the local package before granting file access. From <code>notes</code>, use the supplied <code>tools/lily.flet</code> to call the package directly, including with Froglet 0.0.2. The project allows writes to <code>src/gen</code>. Run the check first and only generate if it succeeds. Before building, check for <code>src/gen/view.fletx</code> and <code>src/gen/theme.moss</code>.</p>
+        <p>Review the local package before granting file access. From <code>notes</code>, use the supplied <code>tools/lily.flet</code> to call the local package directly. The project allows writes to <code>src/gen</code>. Run the check first and only generate if it succeeds. Before building, check for <code>src/gen/view.fletx</code> and <code>src/gen/theme.moss</code>.</p>
         <Run command={"frog install --allow-capability fs\nfrog run tools/lily.flet --entry generate -- check\nfrog run tools/lily.flet --entry generate -- gen"}/>
         <p><code>lily</code> reads <code>app.flet</code>, the texts in <code>locales/</code>, the plugins in <code>plugins/</code> and your sources, then writes <code>src/gen/</code>. When something is wrong it writes nothing and says the file, the line, why and what to write. The <code>check</code> command only reports problems.</p>
         <p>What it writes is typed. <code>open(Settings.Account)</code> compiles; a section that does not exist does not.</p>
