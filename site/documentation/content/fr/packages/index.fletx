@@ -1,10 +1,12 @@
-// from: 0f7b641b
+// from: fea9809d
 include std.dom;
 import site.{Page, Lead, Run, Example, Code, Xref};
 
 export fun App(): Node {
     return <Page>
         <Lead>Un paquet est un dossier de Froglet que votre projet ajoute par son nom : des écrans qui ont une adresse, la charpente d’une application entière, des panneaux ou de la 3D.</Lead>
+        <p>Ces exemples lisent les paquets dans <code>../LilyFrame/packages</code>. Le kit FrogLight ne les contient pas. Si vous n’avez pas encore la version correspondante de LilyFrame, récupérez-la depuis le dossier parent de votre projet.</p>
+        <Run command="git clone https://github.com/Alexandre01Dev/LilyFrame.git LilyFrame"/>
         <Example id="packages/router"/>
         <p>Cette fenêtre est une application à cinq écrans. Elle vient d’un seul paquet, <code>lily.router</code>, et d’une centaine de lignes à vous.</p>
 

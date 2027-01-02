@@ -4,13 +4,13 @@ import site.{Page, Lead, Run, Example, Excerpt, Xref};
 export fun App(): Node {
     return <Page>
         <Lead><code>lily.app</code> gives you the frame of an application: one workspace that never changes page, windows above it, roles, two languages and a theme from one colour.</Lead>
-        <p>Try the preview first. The B17 native CLI can install the local dependency, but it refuses to run this generator because it needs file access. The commands below require a CLI that supports this permission for local tools.</p>
+        <p>Put the <Xref page="packages/index">LilyFrame repository</Xref> beside <code>notes</code>. Check that <code>../LilyFrame/packages/lily.app</code> exists before installing. The FrogLight kit alone does not include it.</p>
         <Example id="packages/app"/>
         <p>Click <em>Sign in as Lily</em>, then <em>Settings</em>. Press Ctrl+K, or <em>Commands</em>. Press Escape: the window on top closes and the focus goes back where it was.</p>
         <p>The window on this page keeps no history; built in a folder of yours, Back closes the window on top.</p>
 
         <h2>Add it</h2>
-        <p>With a copy of LilyFrame beside your folder:</p>
+        <p>Set the package path in <code>notes/project.pad</code>.</p>
         <Excerpt id="packages/app" file="project.pad"/>
 
         <h2>Declare the application</h2>
@@ -22,8 +22,9 @@ export fun App(): Node {
         <p>The generator is <code>lily.app</code>’s own command. This file of your project runs it:</p>
         <Excerpt id="packages/app" file="tools/lily.flet"/>
         <p>Run these commands from <code>notes</code>. Continue only when <code>src/gen</code> contains the generated files.</p>
-        <Run command={"frog install --allow-capability fs\nfrog run tools/lily.flet -- gen"}/>
-        <p><code>lily</code> reads <code>app.flet</code>, the texts in <code>locales/</code>, the plugins in <code>plugins/</code> and your sources, then writes <code>src/gen/</code>. When something is wrong it writes nothing and says the file, the line, why and what to write. <code>frog run tools/lily.flet -- check</code> only reports.</p>
+        <p>Review the local package before granting file access. From <code>notes</code>, use the supplied <code>tools/lily.flet</code> to call the package directly, including with Froglet 0.0.2. The project allows writes to <code>src/gen</code>. Run the check first and only generate if it succeeds. Before building, check for <code>src/gen/view.fletx</code> and <code>src/gen/theme.moss</code>.</p>
+        <Run command={"frog install --allow-capability fs\nfrog run tools/lily.flet --entry generate -- check\nfrog run tools/lily.flet --entry generate -- gen"}/>
+        <p><code>lily</code> reads <code>app.flet</code>, the texts in <code>locales/</code>, the plugins in <code>plugins/</code> and your sources, then writes <code>src/gen/</code>. When something is wrong it writes nothing and says the file, the line, why and what to write. The <code>check</code> command only reports problems.</p>
         <p>What it writes is typed. <code>open(Settings.Account)</code> compiles; a section that does not exist does not.</p>
 
         <h2>Four pages</h2>

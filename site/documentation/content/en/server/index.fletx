@@ -30,7 +30,7 @@ export fun App(): Node {
 
         <h2>What you need</h2>
         <ul>
-            <li><code>frog</code>, and a copy of LilyFrame beside your own folder: the packages are read from there;</li>
+            <li><code>frog</code> and the <Xref page="packages/index">LilyFrame repository</Xref> beside <code>notes</code>. Check that <code>../LilyFrame/packages</code> exists. The FrogLight kit does not include the packages.</li>
             <li>a browser, to open the page;</li>
             <li>Node 22 or later, from the second lesson: it writes the code of the contract, and is not in what you deliver;</li>
             <li>Go and a C compiler, from the third lesson: they build the module that speaks to the databases.</li>

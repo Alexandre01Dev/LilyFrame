@@ -1,4 +1,4 @@
-// from: a0476a67
+// from: d14a31ad
 include std.dom;
 import site.{Page, Lead, Code, Care, Xref};
 
@@ -31,7 +31,7 @@ export fun App(): Node {
 
         <h2>Ce qu’il vous faut</h2>
         <ul>
-            <li><code>frog</code>, et une copie de LilyFrame à côté de votre dossier : c’est là que les paquets sont lus ;</li>
+            <li><code>frog</code> et le <Xref page="packages/index">dépôt LilyFrame</Xref> à côté de <code>notes</code>. Vérifiez que <code>../LilyFrame/packages</code> existe. Le kit FrogLight ne contient pas ces paquets.</li>
             <li>un navigateur, pour ouvrir la page ;</li>
             <li>Node 22 ou plus récent, à partir de la deuxième leçon : il écrit le code du contrat, et n’est pas dans ce que vous livrez ;</li>
             <li>Go et un compilateur C, à partir de la troisième leçon : ils construisent le module qui parle aux bases de données.</li>

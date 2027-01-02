@@ -39,7 +39,7 @@ import { extract } from "./extract.mjs";
 import { finish } from "./finish.mjs";
 import { Locales, fromLine, pageHash } from "./locales.mjs";
 import { addressOf, headLinks, llms, robots, sitemap } from "./machines.mjs";
-import { markdown } from "./markdown.mjs";
+import { markdown, markdownExample } from "./markdown.mjs";
 import { Pages } from "./pages.mjs";
 import { InPage } from "./inpage.mjs";
 import { installCommands, leftFromBefore, phraseFinder } from "./phrases.mjs";
@@ -393,8 +393,6 @@ const example = (id) => {
     if (!examples.has(id)) examples.set(id, readExample(site, id, windowOf));
     return examples.get(id);
 };
-/** The files that a page shows of an example, on both its sides. */
-const shownOf = (id) => (example(id).sides ?? [example(id)]).map((side) => side.files);
 const shared = new Shared(out);
 
 // The licence page and the downloadable texts describe this checkout, not a dependency's pinned version.
@@ -657,10 +655,13 @@ async function writePage(language, id, at = `${language}/${id}.html`, root = "")
     unchecked += done.blind;
     if (language === lang || language === source) for (const target of done.planned) planned.set(target, [...(planned.get(target) ?? []), nameOf(lang, id)]);
     if (own && !root) {
-        const markdownKey = hash(finishTools, drawn.key, shows, facts.examples.map((one) => example(one).piece || [shownOf(one), example(one).meta?.run]), facts.examples.map((one) => example(one).expected), title, settings.address, settings.links, siteKeys.get(language));
+        // Register downloads even on cache hits, so cleaning shared files keeps all the links valid.
+        const download = (name, bytes) => way(shared.share(`examples/${name}`, bytes));
+        const readable = new Map(facts.examples.map((one) => [one, markdownExample(example(one), download)]));
+        const markdownKey = hash(finishTools, drawn.key, shows, [...readable], title, settings.address, settings.links, siteKeys.get(language));
         const place = at.replace(/\.html$/, ".md");
         if (fresh || !made.same(place, path.join(out, place), markdownKey)) {
-            if (writeFile(path.join(out, place), markdown(id, drawn, { pages, example, links: settings.links, address: addressOf(settings, language, id), file: asked }))) written++;
+            if (writeFile(path.join(out, place), markdown(id, drawn, { pages, example: (one) => readable.get(one), links: settings.links, address: addressOf(settings, language, id), file: asked }))) written++;
             made.keep(place, path.join(out, place), markdownKey, {});
         }
     }

@@ -4,6 +4,8 @@ import site.{Page, Lead, Run, Example, Code, Xref};
 export fun App(): Node {
     return <Page>
         <Lead>A package is a folder of Froglet that your project adds by name: screens with addresses, the frame of a whole application, panels, or 3D.</Lead>
+        <p>These examples read local packages from <code>../LilyFrame/packages</code>. The FrogLight kit does not include them. From the parent of your project, get a matching copy of LilyFrame if you do not already have one.</p>
+        <Run command="git clone https://github.com/Alexandre01Dev/LilyFrame.git LilyFrame"/>
         <Example id="packages/router"/>
         <p>That window is an application with five screens. It comes from one package, <code>lily.router</code>, and about a hundred lines of your own.</p>
 

@@ -1,10 +1,11 @@
-// from: 2f01f39d
+// from: 784e5276
 include std.dom;
 import site.{Page, Lead, Example, Excerpt, Shot, Code, Care, Folder, Recap, Try, Answer, Xref};
 
 export fun App(): Node {
     return <Page>
         <Lead>Une page pose une question, et un programme de votre ordinateur lui répond. Les deux sont écrits ici, dans un seul dossier.</Lead>
+        <p>Avant de commencer, placez le <Xref page="packages/index">dépôt LilyFrame</Xref> à côté de <code>notes</code>. Le kit FrogLight ne contient pas <code>../LilyFrame/packages</code>. Commencez dans le dossier qui contient <code>notes</code>.</p>
         <Example id="server/01-answer"/>
         <p>Ouvrez <code>http://127.0.0.1:8787</code> dans un navigateur. Le nombre monte à chaque question, parce qu’il vit dans le serveur :</p>
         <Shot src="examples/server/01-answer/output/page.fr.png" alt="La page dans un navigateur : Bonjour du serveur. Questions reçues : 2. Un bouton dit Redemander"/>

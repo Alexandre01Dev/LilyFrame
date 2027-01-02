@@ -1,19 +1,16 @@
-// from: 77894709
+// from: f506d709
 include std.dom;
 import site.{Page, Lead, Example, Excerpt, Shot, Pair, Code, Care, Folder, Recap, Try, Answer, Xref};
 
 export fun App(): Node {
     return <Page>
         <Lead>Écrivez une note dans une fenêtre, et elle apparaît dans l’autre. Le serveur dit que quelque chose a changé, et chaque fenêtre redemande la liste.</Lead>
+        <p>Si vous poursuivez la leçon 4, conservez votre projet et son fichier <code>frog.lock</code>. Si vous partez de zéro, suivez les <Xref page="packages/index">instructions pour les paquets</Xref>. Depuis <code>notes</code>, examinez les paquets locaux avant d’accorder les deux permissions. <code>lilyframe.realtime</code> utilise le réseau (<code>net</code>) et <code>lilyframe.backend</code> appelle du code natif (<code>ffi</code>).</p>
         <Example id="server/05-live"/>
         <Pair>
             <Shot src="examples/server/05-live/output/page.fr.png" alt="La fenêtre où les notes ont été écrites, avec deux notes dans sa liste">Ici, on a écrit deux notes.</Shot>
             <Shot src="examples/server/05-live/output/other.fr.png" alt="La deuxième fenêtre, avec les deux mêmes notes">Personne n’a touché à celle-ci.</Shot>
         </Pair>
-
-        <p>
-            <code>lilyframe.realtime</code> est un nouveau paquet, qui veut le réseau : la première commande l’autorise, une fois.
-        </p>
 
         <h2>Le serveur le dit</h2>
         <Excerpt id="server/05-live" file="server.flet" lines="15-23"/>

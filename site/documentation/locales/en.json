@@ -85,5 +85,6 @@
     "foot.author": "© 2026 Alexandre Taillet",
     "foot.licence": "LilyFrame, Unbound and Scalpel · AGPLv3, Community or Enterprise.",
     "foot.made": "This site is made with Froglet and LilyFrame.",
+    "markdown.download": "Save each download at the path shown. Keep the licence notices supplied with the files.",
     "markdown.output": "Output:"
 }

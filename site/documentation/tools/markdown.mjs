@@ -14,6 +14,16 @@ const block = (code, ending) => {
     return `${mark}${name}\n${code.replace(/\n+$/, "")}\n${mark}`;
 };
 
+/** The part of an example that enters the Markdown and its cache key. The download names depend on the bytes. */
+export function markdownExample({ id, form, piece, meta, expected, sides, ...one }, share) {
+    if (piece || form === "window") return { piece, form };
+    const part = ({ side, files, others = [] }) => ({
+        side, files,
+        downloads: others.map(({ name, data }) => ({ name, to: share(path.posix.basename(name), Buffer.from(data, "base64")) })),
+    });
+    return { id, form, meta, expected, ...(sides ? { sides: sides.map(part) } : part(one)) };
+}
+
 /**
  * drawn is { html, facts }; pages, the site in the language of its words; example(id), the files and the output of an
  * example; address, that of the page; file(address), the way to a picture (finish.mjs). It gives the Markdown of the page.
@@ -109,9 +119,17 @@ export function markdown(id, { html }, { pages, example, links = {}, address, fi
         if (form === "window") return "";
         const told = seen.has(name);
         const sides = (found.sides ?? [found]).map((side) => {
-            if (form === "folder" && told) return side.files.map(({ name }) => `- \`${meta.folder}/${name}\``).join("\n");
+            const downloads = (side.downloads ?? []).map(({ name, to }) => `- [\`${meta.folder}/${name}\`](${to})`);
+            if (form === "folder" && told) return [...side.files.map(({ name }) => `- \`${meta.folder}/${name}\``), ...downloads].join("\n");
+            const parts = [];
+            if (downloads.length) {
+                const licence = link("page:licence");
+                const note = licence ? ` [${pages.title("licence", words)}](${licence})` : "";
+                parts.push(locales.say(words, "markdown.download") + note, downloads.join("\n"));
+            }
             const run = form ? [] : commandsOf(meta, side.side);
-            return [...(run.length ? [block(run.join("\n"), "sh")] : []), ...side.files.map(({ name, text }) => `\`${meta.folder}/${name}\`\n\n${block(text, path.extname(name).slice(1))}`)].join("\n\n");
+            if (run.length) parts.push(block(run.join("\n"), "sh"));
+            return [...parts, ...side.files.map(({ name, text }) => `\`${meta.folder}/${name}\`\n\n${block(text, path.extname(name).slice(1))}`)].join("\n\n");
         });
         seen.add(name);
         if (found.sides) return found.sides.map((side, at) => `**${locales.say(words, `written.${side.side}`)}**\n\n${sides[at]}`).join("\n\n");

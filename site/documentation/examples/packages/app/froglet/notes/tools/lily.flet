@@ -1,5 +1,6 @@
-// lily.app's command, run from this folder: frog run tools/lily.flet -- gen
+import lily.app as lily;
 include std.cli as cli;
-import lily.app.{main};
 
-main(cli.args());
+fun generate(): Int {
+    return lily.main(cli.args());
+}

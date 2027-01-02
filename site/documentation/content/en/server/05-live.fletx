@@ -4,15 +4,12 @@ import site.{Page, Lead, Example, Excerpt, Shot, Pair, Code, Care, Folder, Recap
 export fun App(): Node {
     return <Page>
         <Lead>Write a note in one window, and it appears in the other. The server says that something changed, and each window asks for the list again.</Lead>
+        <p>Keep your project and its <code>frog.lock</code> when continuing from lesson 4. If starting here, follow the <Xref page="packages/index">package setup</Xref>. From <code>notes</code>, review the local packages before granting both permissions. <code>lilyframe.realtime</code> needs network access (<code>net</code>) and <code>lilyframe.backend</code> calls native code (<code>ffi</code>).</p>
         <Example id="server/05-live"/>
         <Pair>
             <Shot src="examples/server/05-live/output/page.png" alt="The window where the notes were written, with two notes in its list">Here, two notes were written.</Shot>
             <Shot src="examples/server/05-live/output/other.png" alt="The second window, with the same two notes">Nobody touched this one.</Shot>
         </Pair>
-
-        <p>
-            <code>lilyframe.realtime</code> is a new package that wants the network: the first command allows it, once.
-        </p>
 
         <h2>The server says it</h2>
         <Excerpt id="server/05-live" file="server.flet" lines="15-23"/>

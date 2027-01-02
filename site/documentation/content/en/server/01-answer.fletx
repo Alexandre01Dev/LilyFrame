@@ -4,6 +4,7 @@ import site.{Page, Lead, Example, Excerpt, Shot, Code, Care, Folder, Recap, Try,
 export fun App(): Node {
     return <Page>
         <Lead>A page asks a question, and a program on your computer answers it. Both are written here, in one folder.</Lead>
+        <p>Before starting, put the <Xref page="packages/index">LilyFrame repository</Xref> beside <code>notes</code>. The FrogLight kit does not contain <code>../LilyFrame/packages</code>. Start in the folder that contains <code>notes</code>.</p>
         <Example id="server/01-answer"/>
         <p>Open <code>http://127.0.0.1:8787</code> in a browser. The count goes up at each question, because it lives in the server:</p>
         <Shot src="examples/server/01-answer/output/page.png" alt="The page in a browser: Hello from the server. Questions so far: 2. A button says Ask again"/>

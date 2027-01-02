@@ -45,7 +45,7 @@ export class Stage {
         // The project without its packages: the frog written in Froglet did not always load them, so addModules puts their
         // sources in shell/, where `import frogengine.ribbit.…` finds them as modules of the project itself.
         const pad = fs.readFileSync(path.join(site, "project.pad"), "utf8");
-        fs.writeFileSync(path.join(this.folder, "project.pad"), pad.replace(/^ *dependencies \{.*\n/m, ""));
+        fs.writeFileSync(path.join(this.folder, "project.pad"), pad.replace(/^ *dependencies \{.*\r?\n/m, ""));
         fs.cpSync(path.join(site, "shell"), path.join(this.folder, "shell"), {
             recursive: true, filter: (file) => fs.statSync(file).isDirectory() || /\.(fletx?|moss|css|html)$/.test(file),
         });
