@@ -9,7 +9,6 @@
         "src/main.fletx",
         "src/app.css",
         "src/notes.css",
-        "tools/lily.flet",
         "project.pad"
     ],
     "window": {

@@ -50,4 +50,3 @@ test("An excerpt or window does not publish unused downloads", () => {
     markdownExample({ ...found, form: "window" }, assert.fail);
     markdownExample({ ...found, piece: "```css\nbody {}" }, assert.fail);
 });
-

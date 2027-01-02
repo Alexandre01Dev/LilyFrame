@@ -1,9 +1,11 @@
 include std.dom;
-import site.{Page, Lead, Example, Excerpt};
+import site.{Page, Run, Lead, Example, Excerpt};
 
 export fun App(): Node {
     return <Page>
         <Lead><code>lily.router</code> gives each screen of your application an address, with parameters, a guard that can send a person elsewhere, links, and the Back button.</Lead>
+        <p>With Git and a version of Froglet that accepts GitHub paths, add this package on its own in your project. Downloadable examples already use a local path. Keep a single source per package.</p>
+        <Run command={"frog add github:Alexandre01Dev/LilyFrame/packages/lily.router"}/>
         <Example id="packages/router"/>
         <p>Click <em>Notes</em>: the guard asks who you are first. Then open the second note and come back.</p>
         <p>A window shown inside another page has no address of its own, so this example keeps the address in the router, with <code>routerMode(Mode.Memory)</code>. Remove that line and the address goes after <code>#</code>.</p>

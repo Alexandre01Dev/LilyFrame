@@ -1,10 +1,12 @@
-// from: f9e98494
+// from: 9520d9fe
 include std.dom;
-import site.{Page, Lead, Example, Excerpt, Care};
+import site.{Page, Run, Lead, Example, Excerpt, Care};
 
 export fun App(): Node {
     return <Page>
         <Lead><code>lily.workspace</code> garde les règles des panneaux qui bougent : dans quel ordre, avec quelle largeur, où tombe ce qu’on dépose, et qui peut voir chacun.</Lead>
+        <p>Avec Git et une version de Froglet qui accepte les chemins GitHub, ajoutez ce paquet seul dans votre projet. Les exemples téléchargeables utilisent déjà un chemin local. Gardez une seule source par paquet.</p>
+        <Run command={"frog add github:Alexandre01Dev/LilyFrame/packages/lily.workspace"}/>
         <Example id="packages/workspace"/>
         <p>Tirez le bord vert, passez le curseur sur le cadre, puis cochez <em>Ce carnet est à moi</em>.</p>
         <p>Le paquet ne dessine rien et ne garde rien : l’allure, le stockage et les permissions sont à vous.</p>

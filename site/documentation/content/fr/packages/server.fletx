@@ -1,10 +1,12 @@
-// from: 2aaaad60
+// from: 3c573920
 include std.dom;
-import site.{Page, Lead, Code, Care, Xref};
+import site.{Page, Run, Lead, Code, Care, Xref};
 
 export fun App(): Node {
     return <Page>
         <Lead>Ce que partagent une page et son serveur : les rôles, les adresses, les contrats, et ce qu’il faut à un écran pour demander et pour attendre.</Lead>
+        <p>Avec Git et la commande <code>frog add github:</code>, installez le cœur pour les rôles et les contrats. Autorisez le réseau après examen. Pour les exemples qui lancent des scripts dans <code>../LilyFrame</code>, utilisez plutôt le dépôt local indiqué plus bas.</p>
+        <Run command={"frog add github:Alexandre01Dev/LilyFrame --allow-capability net"}/>
         <p>Pour apprendre pas à pas, commencez par <Xref page="server/index">une page et son serveur</Xref>. Cette page sert à retrouver un nom.</p>
         <h2>Quel paquet pour quoi</h2>
         <table>

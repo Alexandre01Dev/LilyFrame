@@ -1,9 +1,11 @@
 include std.dom;
-import site.{Page, Lead, Example, Excerpt, Care};
+import site.{Page, Run, Lead, Example, Excerpt, Care};
 
 export fun App(): Node {
     return <Page>
         <Lead><code>lily.workspace</code> keeps the rules of panels that move: in which order, how wide, where a drop lands, and who may see each one.</Lead>
+        <p>With Git and a version of Froglet that accepts GitHub paths, add this package on its own in your project. Downloadable examples already use a local path. Keep a single source per package.</p>
+        <Run command={"frog add github:Alexandre01Dev/LilyFrame/packages/lily.workspace"}/>
         <Example id="packages/workspace"/>
         <p>Drag the green edge, move the pointer over the box, then tick <em>I own this notebook</em>.</p>
         <p>The package draws nothing and keeps nothing: the look, the storage and the permissions are yours.</p>

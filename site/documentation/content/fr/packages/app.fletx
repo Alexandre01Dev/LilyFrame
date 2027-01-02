@@ -1,10 +1,12 @@
-// from: 094173e4
+// from: 15675816
 include std.dom;
 import site.{Page, Lead, Run, Example, Excerpt, Xref};
 
 export fun App(): Node {
     return <Page>
         <Lead><code>lily.app</code> vous donne la charpente d’une application : un espace de travail qui ne change jamais de page, des fenêtres au-dessus, des rôles, deux langues et un thème tiré d’une seule couleur.</Lead>
+        <p>Dans votre propre projet avec la version de Froglet qui accepte les chemins GitHub, ajoutez le générateur après examen de ses droits. Pour l’exemple Notes ci-dessous, le manifeste contient déjà une dépendance locale. Utilisez alors la procédure locale uniquement.</p>
+        <Run command={"frog add github:Alexandre01Dev/LilyFrame/packages/lily.app --allow-capability fs"}/>
         <p>Placez le <Xref page="packages/index">dépôt LilyFrame</Xref> à côté de <code>notes</code>. Vérifiez que <code>../LilyFrame/packages/lily.app</code> existe avant l’installation. Le kit FrogLight ne contient pas ce paquet.</p>
         <Example id="packages/app"/>
         <p>Cliquez sur <em>Entrer comme Lily</em>, puis sur <em>Réglages</em>. Tapez Ctrl+K, ou cliquez sur <em>Commandes</em>. Appuyez sur Échap : la fenêtre du dessus se ferme et le curseur revient là où il était.</p>

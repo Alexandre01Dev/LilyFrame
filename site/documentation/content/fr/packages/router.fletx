@@ -1,10 +1,12 @@
-// from: 56e1ffb1
+// from: e87445b7
 include std.dom;
-import site.{Page, Lead, Example, Excerpt};
+import site.{Page, Run, Lead, Example, Excerpt};
 
 export fun App(): Node {
     return <Page>
         <Lead><code>lily.router</code> donne une adresse à chaque écran de votre application, avec des paramètres, une garde qui peut envoyer quelqu’un ailleurs, des liens et le bouton Retour.</Lead>
+        <p>Avec Git et une version de Froglet qui accepte les chemins GitHub, ajoutez ce paquet seul dans votre projet. Les exemples téléchargeables utilisent déjà un chemin local. Gardez une seule source par paquet.</p>
+        <Run command={"frog add github:Alexandre01Dev/LilyFrame/packages/lily.router"}/>
         <Example id="packages/router"/>
         <p>Cliquez sur <em>Notes</em> : la garde demande d’abord qui vous êtes. Ouvrez ensuite la deuxième note, puis revenez.</p>
         <p>Une fenêtre montrée dans une autre page n’a pas d’adresse à elle : cet exemple garde donc l’adresse dans le routeur, avec <code>routerMode(Mode.Memory)</code>. Retirez cette ligne et l’adresse passe après <code>#</code>.</p>

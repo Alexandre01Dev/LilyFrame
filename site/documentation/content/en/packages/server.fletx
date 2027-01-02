@@ -1,9 +1,11 @@
 include std.dom;
-import site.{Page, Lead, Code, Care, Xref};
+import site.{Page, Run, Lead, Code, Care, Xref};
 
 export fun App(): Node {
     return <Page>
         <Lead>What a page and its server share: the roles, the addresses, the contracts, and what a screen needs to ask and to wait.</Lead>
+        <p>With Git and <code>frog add github:</code> support, add the core for roles and contracts. Review the code before allowing network access. For examples that run scripts in <code>../LilyFrame</code>, use the local checkout below instead.</p>
+        <Run command={"frog add github:Alexandre01Dev/LilyFrame --allow-capability net"}/>
         <p>To learn it step by step, begin with <Xref page="server/index">a page and its server</Xref>. This page is for looking up a name.</p>
         <h2>Which package for what</h2>
         <table>
